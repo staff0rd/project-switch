@@ -119,7 +119,7 @@ clients:
 - **`projects`** (nested under a client): matched by `name`, merged field-by-field; a project cannot itself contain a `projects` field
 - **`commands`** (project-level, client-level, and `global`): matched by `key`, then merged field-by-field
 - **`shortcuts`**: local replaces entirely (machine-specific)
-- **`paprika`**: merged field-by-field (local `image` / `token` win)
+- **`paprika`**: merged field-by-field (local `image` / `token` / `email` / `password` win)
 - Missing include file: warning printed, continues with local config only
 - Only one level of include is supported (nested includes are ignored)
 - The tool never writes to the included file
@@ -215,9 +215,13 @@ global:
 paprika:
   image: ghcr.io/staff0rd/paprika   # optional; this is the default
   token: ...                        # written by `project-switch grocery auth`
+  email: me@example.com             # optional; add by hand to log in again automatically
+  password: ...                     # optional; stored in plain text
 ```
 
 A bare `paprika:` is enough to enable it before you've logged in.
+
+With `email` and `password` set, commands never stop at a login prompt: the container runs with `-i` and project-switch pipes the credentials to its email/password prompts, so a missing or rejected token is replaced by a fresh login and the new token is saved as `paprika.token`. This works from the GUI launcher too. The password is stored **in plain text** in `~/.project-switch.yml` (or the included file you put it in), so only add it if you're comfortable with that. If Paprika rejects the configured credentials, the error names `paprika.email`/`paprika.password` so you know to fix them. Like `image` and `token`, local `email`/`password` win over an included file's.
 
 ```bash
 # Log in (prompts for your Paprika email and password inside the container)
@@ -231,9 +235,9 @@ project-switch grocery add "Milk"
 project-switch grocery remove "Nails" --list "Hardware"
 ```
 
-- `auth` runs the container with `-it` and saves the token as `paprika.token` in `~/.project-switch.yml`, never in an included file. Run it from a terminal.
+- `auth` runs the container with `-it` and saves the token as `paprika.token` in `~/.project-switch.yml`, never in an included file. Run it from a terminal (or configure `email`/`password` and it logs in without prompting).
 - Every other command writes the token into a fresh temp dir, bind-mounts it into the container as `~/.paprika` and deletes the dir afterwards. On macOS/Linux the container runs as your uid with `HOME=/tmp/paprika`, because the image's own home is private to its `paprika` user. No Docker volume is created.
-- A missing token, or one Paprika rejects, fails with a prompt to run `project-switch grocery auth`.
+- Without `email`/`password`, a missing token, or one Paprika rejects, fails with a prompt to run `project-switch grocery auth`.
 - Other container errors (Docker not running, an unknown list or item) are printed as-is.
 
 With `paprika:` configured, the launcher (`project-switch list` and the GUI) gets a built-in `grocery` item. `grocery milk` adds Milk to the default list; in the GUI it runs in the background and failures show in the error banner. In `project-switch list`, Enter on `grocery` alone shows the default list's items and removes the one you pick.

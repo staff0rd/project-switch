@@ -10,6 +10,23 @@ fn paprika_config(config_manager: &ConfigManager) -> Result<&PaprikaConfig> {
         .context("Paprika is not configured: add a `paprika:` section to ~/.project-switch.yml")
 }
 
+fn run_and_save_token(
+    config_manager: &mut ConfigManager,
+    command: &GroceryCommand,
+) -> Result<String> {
+    let config = paprika_config(config_manager)?.clone();
+    let output = paprika::run(&config, command)?;
+    if let Some(token) = output.refreshed_token(&config) {
+        config_manager.set_local_paprika_token(token)?;
+    }
+    Ok(output.stdout)
+}
+
+fn default_list_items(config_manager: &mut ConfigManager) -> Result<Vec<String>> {
+    let output = run_and_save_token(config_manager, &GroceryCommand::List)?;
+    Ok(paprika::parse_default_list(&output))
+}
+
 pub fn execute(command: &GroceryCommand) -> Result<()> {
     let mut config_manager = ConfigManager::new()?;
 
@@ -24,10 +41,7 @@ pub fn execute(command: &GroceryCommand) -> Result<()> {
         return Ok(());
     }
 
-    print!(
-        "{}",
-        paprika::run(paprika_config(&config_manager)?, command)?
-    );
+    print!("{}", run_and_save_token(&mut config_manager, command)?);
     Ok(())
 }
 
@@ -40,27 +54,24 @@ pub fn launcher_add(args: Option<&str>) -> Option<GroceryCommand> {
 }
 
 pub fn run_with_loaded_config(command: &GroceryCommand) -> Result<String> {
-    let config_manager = ConfigManager::new()?;
-    paprika::run(paprika_config(&config_manager)?, command)
+    run_and_save_token(&mut ConfigManager::new()?, command)
 }
 
 pub fn apply_and_list(command: Option<&GroceryCommand>) -> Result<Vec<String>> {
-    let config_manager = ConfigManager::new()?;
-    let config = paprika_config(&config_manager)?;
+    let mut config_manager = ConfigManager::new()?;
     if let Some(command) = command {
-        paprika::run(config, command)?;
+        run_and_save_token(&mut config_manager, command)?;
     }
-    paprika::default_list_items(config)
+    default_list_items(&mut config_manager)
 }
 
-pub fn execute_from_launcher(config_manager: &ConfigManager, args: Option<&str>) -> Result<()> {
-    let config = paprika_config(config_manager)?;
+pub fn execute_from_launcher(config_manager: &mut ConfigManager, args: Option<&str>) -> Result<()> {
     if let Some(command) = launcher_add(args) {
-        print!("{}", paprika::run(config, &command)?);
+        print!("{}", run_and_save_token(config_manager, &command)?);
         return Ok(());
     }
 
-    let items = paprika::default_list_items(config)?;
+    let items = default_list_items(config_manager)?;
     if items.is_empty() {
         println!("{}", "The default grocery list is empty".yellow());
         return Ok(());
@@ -71,7 +82,7 @@ pub fn execute_from_launcher(config_manager: &ConfigManager, args: Option<&str>)
         Err(e) => return Err(e.into()),
     };
     let remove = GroceryCommand::Remove { item, list: None };
-    print!("{}", paprika::run(config, &remove)?);
+    print!("{}", run_and_save_token(config_manager, &remove)?);
     Ok(())
 }
 

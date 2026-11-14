@@ -2,8 +2,9 @@ use crate::config::PaprikaConfig;
 use anyhow::{Context, Result};
 use clap::Subcommand;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 pub const DEFAULT_IMAGE: &str = "ghcr.io/staff0rd/paprika";
 pub const AUTH_HINT: &str =
@@ -13,7 +14,50 @@ const HOST_USER_HOME: &str = "/tmp/paprika";
 const HOST_USER_WORKDIR: &str = "/tmp";
 const TOKEN_FILE: &str = "token";
 const PROMPT_WITHOUT_TTY_ERROR: &str = "credentials not provided";
+const LOGIN_FAILED_ERROR: &str = "login failed";
+const EMAIL_PROMPT: &str = "Paprika email: ";
 const DEFAULT_LIST_MARKER: &str = " (default)";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Stdin {
+    Closed,
+    Piped,
+    Terminal,
+}
+
+struct Credentials<'a> {
+    email: &'a str,
+    password: &'a str,
+}
+
+impl Credentials<'_> {
+    fn stdin_payload(&self) -> String {
+        format!("{}\n{}\n", self.email, self.password)
+    }
+}
+
+fn credentials(config: &PaprikaConfig) -> Option<Credentials<'_>> {
+    let email = config
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty())?;
+    let password = config.password.as_deref().filter(|p| !p.is_empty())?;
+    Some(Credentials { email, password })
+}
+
+#[derive(Debug)]
+pub struct RunOutput {
+    pub stdout: String,
+    token: Option<String>,
+}
+
+impl RunOutput {
+    pub fn refreshed_token(&self, config: &PaprikaConfig) -> Option<&str> {
+        let token = self.token.as_deref()?;
+        (configured_token(config).ok() != Some(token)).then_some(token)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Subcommand)]
 pub enum GroceryCommand {
@@ -61,10 +105,13 @@ fn docker_args(
     token_dir: &Path,
     user: Option<&str>,
     command: &GroceryCommand,
+    stdin: Stdin,
 ) -> Vec<String> {
     let mut args = vec!["run".to_string(), "--rm".to_string()];
-    if *command == GroceryCommand::Auth {
-        args.push("-it".to_string());
+    match stdin {
+        Stdin::Closed => {}
+        Stdin::Piped => args.push("-i".to_string()),
+        Stdin::Terminal => args.push("-it".to_string()),
     }
     let home = match user {
         Some(user) => {
@@ -125,15 +172,40 @@ impl TokenDir {
         None
     }
 
-    fn docker_command(&self, config: &PaprikaConfig, command: &GroceryCommand) -> Command {
+    fn docker_command(
+        &self,
+        config: &PaprikaConfig,
+        command: &GroceryCommand,
+        stdin: Stdin,
+    ) -> Command {
         let mut docker = Command::new("docker");
         docker.args(docker_args(
             image(config),
             &self.path,
             self.owner().as_deref(),
             command,
+            stdin,
         ));
         docker
+    }
+
+    fn saved_token(&self) -> Option<String> {
+        let token = fs::read_to_string(self.token_path()).ok()?;
+        let token = token.trim();
+        (!token.is_empty()).then(|| token.to_string())
+    }
+
+    fn run_with_credentials(
+        &self,
+        config: &PaprikaConfig,
+        command: &GroceryCommand,
+        credentials: &Credentials,
+    ) -> Result<String> {
+        let output = piped_output(
+            self.docker_command(config, command, Stdin::Piped),
+            &credentials.stdin_payload(),
+        )?;
+        interpret(&output, true)
     }
 }
 
@@ -160,37 +232,90 @@ fn configured_token(config: &PaprikaConfig) -> Result<&str> {
         .context(AUTH_HINT)
 }
 
-fn interpret_output(success: bool, stdout: &str, stderr: &str) -> Result<String> {
+fn piped_output(mut docker: Command, input: &str) -> Result<Output> {
+    let mut child = docker
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(docker_spawn_error)?;
+    if let Some(mut stdin) = child.stdin.take() {
+        match stdin.write_all(input.as_bytes()) {
+            Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+                return Err(e).context("Failed to send Paprika credentials to docker");
+            }
+            _ => {}
+        }
+    }
+    child
+        .wait_with_output()
+        .context("Failed to wait for the Paprika container")
+}
+
+fn interpret_output(
+    success: bool,
+    stdout: &str,
+    stderr: &str,
+    has_credentials: bool,
+) -> Result<String> {
     if success {
-        return Ok(stdout.to_string());
+        return Ok(stdout
+            .strip_prefix(EMAIL_PROMPT)
+            .unwrap_or(stdout)
+            .to_string());
+    }
+    let stderr = stderr.trim();
+    if has_credentials && stderr.contains(LOGIN_FAILED_ERROR) {
+        anyhow::bail!(
+            "Paprika rejected paprika.email/paprika.password in ~/.project-switch.yml: {stderr}"
+        );
     }
     if stderr.contains(PROMPT_WITHOUT_TTY_ERROR) {
         anyhow::bail!(AUTH_HINT);
     }
-    let stderr = stderr.trim();
     if stderr.is_empty() {
         anyhow::bail!("Paprika container failed with no error output");
     }
     anyhow::bail!("{stderr}")
 }
 
-pub fn run(config: &PaprikaConfig, command: &GroceryCommand) -> Result<String> {
-    let token = configured_token(config)?;
-    let dir = TokenDir::create()?;
-    fs::write(dir.token_path(), token).context("Failed to write Paprika token to temp dir")?;
-    let output = dir
-        .docker_command(config, command)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(docker_spawn_error)?;
+fn interpret(output: &Output, has_credentials: bool) -> Result<String> {
     interpret_output(
         output.status.success(),
         &String::from_utf8_lossy(&output.stdout),
         &String::from_utf8_lossy(&output.stderr),
+        has_credentials,
     )
 }
 
-fn parse_default_list(output: &str) -> Vec<String> {
+pub fn run(config: &PaprikaConfig, command: &GroceryCommand) -> Result<RunOutput> {
+    let credentials = credentials(config);
+    let token = match &credentials {
+        Some(_) => configured_token(config).ok(),
+        None => Some(configured_token(config)?),
+    };
+    let dir = TokenDir::create()?;
+    if let Some(token) = token {
+        fs::write(dir.token_path(), token).context("Failed to write Paprika token to temp dir")?;
+    }
+    let stdout = match &credentials {
+        Some(credentials) => dir.run_with_credentials(config, command, credentials)?,
+        None => {
+            let output = dir
+                .docker_command(config, command, Stdin::Closed)
+                .stdin(Stdio::null())
+                .output()
+                .map_err(docker_spawn_error)?;
+            interpret(&output, false)?
+        }
+    };
+    Ok(RunOutput {
+        stdout,
+        token: dir.saved_token(),
+    })
+}
+
+pub fn parse_default_list(output: &str) -> Vec<String> {
     output
         .lines()
         .skip_while(|line| !line.ends_with(DEFAULT_LIST_MARKER) || line.starts_with(' '))
@@ -201,26 +326,24 @@ fn parse_default_list(output: &str) -> Vec<String> {
         .collect()
 }
 
-pub fn default_list_items(config: &PaprikaConfig) -> Result<Vec<String>> {
-    Ok(parse_default_list(&run(config, &GroceryCommand::List)?))
-}
-
 pub fn authenticate(config: &PaprikaConfig) -> Result<String> {
     let dir = TokenDir::create()?;
-    let status = dir
-        .docker_command(config, &GroceryCommand::Auth)
-        .status()
-        .map_err(docker_spawn_error)?;
-    if !status.success() {
-        anyhow::bail!("Paprika login failed ({status})");
+    match credentials(config) {
+        Some(credentials) => {
+            dir.run_with_credentials(config, &GroceryCommand::Auth, &credentials)?;
+        }
+        None => {
+            let status = dir
+                .docker_command(config, &GroceryCommand::Auth, Stdin::Terminal)
+                .status()
+                .map_err(docker_spawn_error)?;
+            if !status.success() {
+                anyhow::bail!("Paprika login failed ({status})");
+            }
+        }
     }
-    let token = fs::read_to_string(dir.token_path())
-        .context("Paprika login finished without saving a token")?;
-    let token = token.trim();
-    if token.is_empty() {
-        anyhow::bail!("Paprika login saved an empty token");
-    }
-    Ok(token.to_string())
+    dir.saved_token()
+        .context("Paprika login finished without saving a token")
 }
 
 #[cfg(test)]
@@ -235,10 +358,92 @@ mod tests {
     }
 
     fn args(command: &GroceryCommand, user: Option<&str>) -> Vec<String> {
-        docker_args(DEFAULT_IMAGE, Path::new("/tmp/tok"), user, command)
+        let stdin = if *command == GroceryCommand::Auth {
+            Stdin::Terminal
+        } else {
+            Stdin::Closed
+        };
+        docker_args(DEFAULT_IMAGE, Path::new("/tmp/tok"), user, command, stdin)
+    }
+
+    fn with_credentials(email: Option<&str>, password: Option<&str>) -> PaprikaConfig {
+        PaprikaConfig {
+            email: email.map(str::to_string),
+            password: password.map(str::to_string),
+            ..Default::default()
+        }
     }
 
     const MOUNT: &str = "type=bind,src=/tmp/tok,dst=/home/paprika/.paprika";
+
+    #[test]
+    fn credentials_pipe_stdin_without_a_tty() {
+        for command in [GroceryCommand::Auth, GroceryCommand::List] {
+            let args = docker_args(
+                DEFAULT_IMAGE,
+                Path::new("/tmp/tok"),
+                None,
+                &command,
+                Stdin::Piped,
+            );
+            assert_eq!(args[..5], ["run", "--rm", "-i", "--mount", MOUNT]);
+        }
+    }
+
+    #[test]
+    fn credentials_are_sent_as_prompt_answers() {
+        let config = with_credentials(Some(" me@example.com "), Some(" pass word"));
+        assert_eq!(
+            credentials(&config).unwrap().stdin_payload(),
+            "me@example.com\n pass word\n"
+        );
+    }
+
+    #[test]
+    fn credentials_need_both_fields() {
+        assert!(credentials(&with_credentials(Some("me@example.com"), None)).is_none());
+        assert!(credentials(&with_credentials(None, Some("pw"))).is_none());
+        assert!(credentials(&with_credentials(Some(" "), Some("pw"))).is_none());
+        assert!(credentials(&with_credentials(Some("me@example.com"), Some(""))).is_none());
+    }
+
+    #[test]
+    fn refreshed_token_is_only_reported_when_it_changed() {
+        let config = PaprikaConfig {
+            token: Some("old".to_string()),
+            ..Default::default()
+        };
+        let output = |token: Option<&str>| RunOutput {
+            stdout: String::new(),
+            token: token.map(str::to_string),
+        };
+        assert_eq!(output(Some("new")).refreshed_token(&config), Some("new"));
+        assert_eq!(output(Some("old")).refreshed_token(&config), None);
+        assert_eq!(output(None).refreshed_token(&config), None);
+        assert_eq!(
+            output(Some("new")).refreshed_token(&PaprikaConfig::default()),
+            Some("new")
+        );
+    }
+
+    #[test]
+    fn email_prompt_is_stripped_from_stdout() {
+        assert_eq!(
+            interpret_output(true, "Paprika email: Groceries (default)\n", "", true).unwrap(),
+            "Groceries (default)\n"
+        );
+    }
+
+    #[test]
+    fn bad_credentials_name_the_config_fields() {
+        let stderr =
+            "Paprika password: \nError: login failed, check your email and password (Invalid)\n";
+        let err = interpret_output(false, "", stderr, true)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("paprika.email/paprika.password"), "got: {err}");
+        assert!(!err.contains("grocery auth"), "got: {err}");
+    }
 
     #[test]
     fn auth_runs_interactively() {
@@ -305,7 +510,7 @@ mod tests {
     fn image_override_is_used() {
         let config = PaprikaConfig {
             image: Some("paprika".to_string()),
-            token: None,
+            ..Default::default()
         };
         assert_eq!(image(&config), "paprika");
         assert_eq!(image(&PaprikaConfig::default()), DEFAULT_IMAGE);
@@ -315,8 +520,8 @@ mod tests {
     fn missing_token_asks_for_auth() {
         for token in [None, Some(""), Some("  ")] {
             let config = PaprikaConfig {
-                image: None,
                 token: token.map(str::to_string),
+                ..Default::default()
             };
             let err = run(&config, &GroceryCommand::List).unwrap_err();
             assert_eq!(err.to_string(), AUTH_HINT);
@@ -326,21 +531,21 @@ mod tests {
     #[test]
     fn rejected_token_asks_for_auth() {
         let stderr = "Saved token was rejected, please log in again.\n\nError: credentials not provided (run the container with -it)\n";
-        let err = interpret_output(false, "", stderr).unwrap_err();
+        let err = interpret_output(false, "", stderr, false).unwrap_err();
         assert_eq!(err.to_string(), AUTH_HINT);
     }
 
     #[test]
     fn container_errors_surface_stderr() {
-        let err = interpret_output(false, "", "Error: unknown list \"Nope\"\n").unwrap_err();
+        let err = interpret_output(false, "", "Error: unknown list \"Nope\"\n", true).unwrap_err();
         assert_eq!(err.to_string(), "Error: unknown list \"Nope\"");
-        assert!(interpret_output(false, "", "").is_err());
+        assert!(interpret_output(false, "", "", false).is_err());
     }
 
     #[test]
     fn success_returns_stdout() {
         assert_eq!(
-            interpret_output(true, "Added \"Milk\" to Groceries.\n", "").unwrap(),
+            interpret_output(true, "Added \"Milk\" to Groceries.\n", "", false).unwrap(),
             "Added \"Milk\" to Groceries.\n"
         );
     }

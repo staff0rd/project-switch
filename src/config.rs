@@ -67,6 +67,10 @@ pub struct PaprikaConfig {
     pub image: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -370,6 +374,8 @@ fn merge_paprika(
         (Some(b), Some(o)) => Some(PaprikaConfig {
             image: o.image.or(b.image),
             token: o.token.or(b.token),
+            email: o.email.or(b.email),
+            password: o.password.or(b.password),
         }),
         (b, o) => o.or(b),
     }
@@ -1406,14 +1412,45 @@ clients:
             Some(&PaprikaConfig {
                 image: Some("my/paprika".to_string()),
                 token: Some("abc".to_string()),
+                ..Default::default()
+            })
+        );
+    }
+
+    #[test]
+    fn paprika_credentials_are_parsed() {
+        let cm = make_manager("paprika:\n  email: me@example.com\n  password: hunter2\n");
+        assert_eq!(
+            cm.get_paprika_config(),
+            Some(&PaprikaConfig {
+                email: Some("me@example.com".to_string()),
+                password: Some("hunter2".to_string()),
+                ..Default::default()
             })
         );
     }
 
     #[test]
     fn unknown_paprika_field_is_rejected() {
-        let err = load_error("paprika:\n  password: x\n");
-        assert!(err.contains("unknown field `password`"), "got: {err}");
+        let err = load_error("paprika:\n  username: x\n");
+        assert!(err.contains("unknown field `username`"), "got: {err}");
+    }
+
+    #[test]
+    fn local_paprika_credentials_win_over_included() {
+        let base = write_temp_config("paprika:\n  email: shared@example.com\n  password: old\n");
+        let cm = make_manager(&format!(
+            "include: {}\npaprika:\n  password: new\n",
+            base.display()
+        ));
+        assert_eq!(
+            cm.get_paprika_config(),
+            Some(&PaprikaConfig {
+                email: Some("shared@example.com".to_string()),
+                password: Some("new".to_string()),
+                ..Default::default()
+            })
+        );
     }
 
     #[test]
@@ -1428,6 +1465,7 @@ clients:
             Some(&PaprikaConfig {
                 image: Some("shared/paprika".to_string()),
                 token: Some("new".to_string()),
+                ..Default::default()
             })
         );
 
@@ -1466,6 +1504,7 @@ clients:
             Some(PaprikaConfig {
                 image: Some("local/paprika".to_string()),
                 token: Some("tok".to_string()),
+                ..Default::default()
             })
         );
         assert_eq!(

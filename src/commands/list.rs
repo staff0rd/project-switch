@@ -320,7 +320,7 @@ pub fn load_items(config_manager: &ConfigManager) -> (Vec<ProjectCommand>, Vec<L
 /// Execute an action from the GUI launcher. Called when user presses Enter.
 /// Takes the raw input text from the GUI and dispatches the appropriate action.
 pub fn execute_action(input: &str, browser_pick: BrowserPick) -> Result<()> {
-    let config_manager = ConfigManager::new()?;
+    let mut config_manager = ConfigManager::new()?;
     let resolved = config_manager.resolve_current();
     let scope_browser: Option<String> = resolved.as_ref().and_then(|(_, client, project)| {
         project
@@ -359,7 +359,7 @@ pub fn execute_action(input: &str, browser_pick: BrowserPick) -> Result<()> {
                 }
                 ListItemKind::Grocery => {
                     crate::commands::grocery::execute_from_launcher(
-                        &config_manager,
+                        &mut config_manager,
                         args.as_deref(),
                     )?;
                 }
