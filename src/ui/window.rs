@@ -213,7 +213,7 @@ fn render_grocery_rows(
                     ui.add(egui::Label::new(heading).selectable(false));
                     continue;
                 }
-                GroceryRow::Item(item) => egui::RichText::new(format!("   {item}")),
+                GroceryRow::Item(item) => egui::RichText::new(format!("   {}", item.name)),
                 GroceryRow::Add(item) => {
                     egui::RichText::new(format!("+  Add \"{item}\"")).color(CURRENT_COLOR)
                 }

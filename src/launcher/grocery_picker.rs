@@ -1,9 +1,9 @@
-use crate::paprika::{AisleGroup, GroceryCommand};
+use crate::paprika::{AisleGroup, GroceryCommand, GroceryEntry};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum GroceryRow {
     Heading(String),
-    Item(String),
+    Item(GroceryEntry),
     Add(String),
 }
 
@@ -45,7 +45,7 @@ impl GroceryPicker {
                 .items
                 .iter()
                 .filter(|item| item.name.to_lowercase().contains(&needle))
-                .map(|item| GroceryRow::Item(item.name.clone()))
+                .map(|item| GroceryRow::Item(item.clone()))
                 .peekable();
             if items.peek().is_some() {
                 rows.push(GroceryRow::Heading(group.aisle.clone()));
@@ -75,7 +75,7 @@ impl GroceryPicker {
             .filter(GroceryRow::is_selectable)
             .nth(selected)?;
         match row {
-            GroceryRow::Item(item) => Some(GroceryCommand::Remove { item, list: None }),
+            GroceryRow::Item(entry) => Some(entry.remove_command()),
             GroceryRow::Add(item) => Some(GroceryCommand::Add { item, list: None }),
             GroceryRow::Heading(_) => None,
         }
@@ -85,30 +85,25 @@ impl GroceryPicker {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::paprika::GroceryItem;
+
+    pub fn entry(name: &str) -> GroceryEntry {
+        GroceryEntry {
+            name: name.to_string(),
+            uids: vec![format!("{name}-uid")],
+        }
+    }
 
     pub fn aisle(name: &str, items: &[&str]) -> AisleGroup {
         AisleGroup {
             aisle: name.to_string(),
-            items: items
-                .iter()
-                .map(|item| GroceryItem {
-                    uid: item.to_string(),
-                    name: item.to_string(),
-                    ingredient: item.to_string(),
-                    quantity: String::new(),
-                    aisle: name.to_string(),
-                    order: 0,
-                })
-                .collect(),
+            items: items.iter().map(|item| entry(item)).collect(),
         }
     }
 
     pub fn sample_aisles() -> Vec<AisleGroup> {
-        vec![
-            aisle("Dairy", &["Milk", "Oat milk"]),
-            aisle("Other", &["Eggs"]),
-        ]
+        let mut dairy = aisle("Dairy", &["Milk", "Oat milk"]);
+        dairy.items[0].uids.push("Milk-uid-2".to_string());
+        vec![dairy, aisle("Other", &["Eggs"])]
     }
 
     fn picker() -> GroceryPicker {
@@ -121,21 +116,21 @@ pub mod tests {
         GroceryRow::Heading(name.to_string())
     }
 
-    fn item(name: &str) -> GroceryRow {
-        GroceryRow::Item(name.to_string())
+    fn names(rows: &[GroceryRow]) -> Vec<String> {
+        rows.iter()
+            .map(|row| match row {
+                GroceryRow::Heading(aisle) => format!("# {aisle}"),
+                GroceryRow::Item(entry) => entry.name.clone(),
+                GroceryRow::Add(item) => format!("+ {item}"),
+            })
+            .collect()
     }
 
     #[test]
     fn items_sit_under_their_aisle_headings() {
         assert_eq!(
-            picker().rows(""),
-            [
-                heading("Dairy"),
-                item("Milk"),
-                item("Oat milk"),
-                heading("Other"),
-                item("Eggs")
-            ]
+            names(&picker().rows("")),
+            ["# Dairy", "Milk", "Oat milk", "# Other", "Eggs"]
         );
         assert_eq!(picker().selectable_count(""), 3);
     }
@@ -143,10 +138,11 @@ pub mod tests {
     #[test]
     fn filter_narrows_items_ignoring_case_and_drops_empty_headings() {
         assert_eq!(
-            picker().rows("MILK"),
-            [heading("Dairy"), item("Milk"), item("Oat milk")]
+            names(&picker().rows("MILK")),
+            ["# Dairy", "Milk", "Oat milk"]
         );
-        assert_eq!(picker().rows("egg"), [heading("Other"), item("Eggs")]);
+        assert_eq!(names(&picker().rows("egg")), ["# Other", "Eggs"]);
+        assert_eq!(picker().rows("egg")[0], heading("Other"));
     }
 
     #[test]
@@ -159,16 +155,17 @@ pub mod tests {
     }
 
     #[test]
-    fn selection_skips_headings() {
-        let remove = |item: &str| {
+    fn selection_skips_headings_and_removes_every_merged_uid() {
+        let remove = |uids: &[&str]| {
             Some(GroceryCommand::Remove {
-                item: item.to_string(),
+                item: None,
                 list: None,
+                uid: uids.iter().map(|u| u.to_string()).collect(),
             })
         };
-        assert_eq!(picker().command("", 0), remove("Milk"));
-        assert_eq!(picker().command("", 2), remove("Eggs"));
-        assert_eq!(picker().command("milk", 1), remove("Oat milk"));
+        assert_eq!(picker().command("", 0), remove(&["Milk-uid", "Milk-uid-2"]));
+        assert_eq!(picker().command("", 2), remove(&["Eggs-uid"]));
+        assert_eq!(picker().command("milk", 1), remove(&["Oat milk-uid"]));
         assert_eq!(picker().command("", 3), None);
     }
 

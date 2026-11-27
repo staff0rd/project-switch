@@ -7,6 +7,7 @@ mod hotkey;
 mod icon;
 mod launcher;
 mod paprika;
+mod quantity;
 mod ui;
 mod utils;
 

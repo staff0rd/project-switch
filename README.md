@@ -233,12 +233,16 @@ project-switch grocery list
 # Add to / remove from the default list, or a named one (case-insensitive)
 project-switch grocery add "Milk"
 project-switch grocery remove "Nails" --list "Hardware"
+
+# Remove entries by uid, on any list
+project-switch grocery remove --uid 1A2B 3C4D
 ```
 
 - `auth` runs the container with `-it` and saves the token as `paprika.token` in `~/.project-switch.yml`, never in an included file. Run it from a terminal (or configure `email`/`password` and it logs in without prompting).
 - Every other command writes the token into a fresh temp dir, bind-mounts it into the container as `~/.paprika` and deletes the dir afterwards. On macOS/Linux the container runs as your uid with `HOME=/tmp/paprika`, because the image's own home is private to its `paprika` user. No Docker volume is created.
 - Without `email`/`password`, a missing token, or one Paprika rejects, fails with a prompt to run `project-switch grocery auth`.
 - Other container errors (Docker not running, an unknown list or item) are printed as-is.
+- Entries in the same aisle for the same ingredient and description are merged into one row (in `list` and both pickers): quantities with matching units are summed, including fractions like `½` (`20 g` + `20 g` → `40 g`), and the rest are joined with ` + ` (`zest + zest and juice of 1 lemon`). Removing a merged row from a picker removes every entry behind it.
 
 With `paprika:` configured, the launcher (`project-switch list` and the GUI) gets a built-in `grocery` item. `grocery milk` adds Milk to the default list; in the GUI it runs in the background and failures show in the error banner. In `project-switch list`, Enter on `grocery` alone shows the default list's items, each prefixed with its aisle in Paprika's aisle order, and removes the one you pick.
 

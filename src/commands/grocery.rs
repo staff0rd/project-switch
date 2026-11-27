@@ -96,7 +96,7 @@ pub fn apply_and_list(command: Option<&GroceryCommand>) -> Result<Vec<AisleGroup
 
 struct TerminalOption {
     label: String,
-    item: String,
+    remove: GroceryCommand,
 }
 
 impl fmt::Display for TerminalOption {
@@ -117,7 +117,7 @@ fn terminal_options(groups: &[AisleGroup]) -> Vec<TerminalOption> {
             let aisle = group.aisle.to_uppercase();
             group.items.iter().map(move |item| TerminalOption {
                 label: format!("{aisle:<width$}  {}", item.name),
-                item: item.name.clone(),
+                remove: item.remove_command(),
             })
         })
         .collect()
@@ -134,13 +134,13 @@ pub fn execute_from_launcher(config_manager: &mut ConfigManager, args: Option<&s
         println!("{}", "The default grocery list is empty".yellow());
         return Ok(());
     }
-    let item = match inquire::Select::new("Remove from the default grocery list:", options).prompt()
+    let remove = match inquire::Select::new("Remove from the default grocery list:", options)
+        .prompt()
     {
-        Ok(option) => option.item,
+        Ok(option) => option.remove,
         Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => return Ok(()),
         Err(e) => return Err(e.into()),
     };
-    let remove = GroceryCommand::Remove { item, list: None };
     print!("{}", run_and_save_token(config_manager, &remove)?);
     Ok(())
 }
@@ -148,16 +148,12 @@ pub fn execute_from_launcher(config_manager: &mut ConfigManager, args: Option<&s
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::paprika::GroceryItem;
+    use crate::paprika::GroceryEntry;
 
-    fn item(name: &str) -> GroceryItem {
-        GroceryItem {
-            uid: name.to_string(),
+    fn item(name: &str) -> GroceryEntry {
+        GroceryEntry {
             name: name.to_string(),
-            ingredient: name.to_string(),
-            quantity: String::new(),
-            aisle: String::new(),
-            order: 0,
+            uids: vec![format!("{name}-uid")],
         }
     }
 
@@ -181,7 +177,10 @@ mod tests {
             .map(|o| o.to_string())
             .collect();
         assert_eq!(labels, ["DAIRY  milk", "DAIRY  butter", "OTHER  nuggets"]);
-        assert_eq!(terminal_options(&groups())[2].item, "nuggets");
+        assert_eq!(
+            terminal_options(&groups())[2].remove,
+            item("nuggets").remove_command()
+        );
     }
 
     #[test]

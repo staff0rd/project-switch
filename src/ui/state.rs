@@ -1550,8 +1550,9 @@ mod tests {
         assert_eq!(
             state.grocery_command(),
             Some(GroceryCommand::Remove {
-                item: "Oat milk".to_string(),
-                list: None
+                item: None,
+                list: None,
+                uid: vec!["Oat milk-uid".to_string()],
             })
         );
     }
@@ -1587,7 +1588,7 @@ mod tests {
             state.grocery_rows(),
             [
                 GroceryRow::Heading("Dairy".to_string()),
-                GroceryRow::Item("Milk".to_string())
+                GroceryRow::Item(crate::launcher::grocery_picker::tests::entry("Milk"))
             ]
         );
     }

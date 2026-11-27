@@ -73,9 +73,17 @@ pub enum GroceryCommand {
     },
     #[command(about = "Remove an item from the default grocery list")]
     Remove {
-        item: String,
+        #[arg(required_unless_present = "uid")]
+        item: Option<String>,
         #[arg(long, help = "Grocery list name (case-insensitive)")]
         list: Option<String>,
+        #[arg(
+            long,
+            num_args = 1..,
+            conflicts_with_all = ["item", "list"],
+            help = "Remove unpurchased items by uid, on any list"
+        )]
+        uid: Vec<String>,
     },
 }
 
@@ -85,11 +93,16 @@ impl GroceryCommand {
             GroceryCommand::Auth => ("auth", None, None),
             GroceryCommand::List => ("list", None, None),
             GroceryCommand::Add { item, list } => ("add", Some(item), list.as_ref()),
-            GroceryCommand::Remove { item, list } => ("remove", Some(item), list.as_ref()),
+            GroceryCommand::Remove { item, list, .. } => ("remove", item.as_ref(), list.as_ref()),
         };
         let mut args = vec![name.to_string()];
-        if *self == GroceryCommand::List {
-            args.push("--json".to_string());
+        match self {
+            GroceryCommand::List => args.push("--json".to_string()),
+            GroceryCommand::Remove { uid, .. } if !uid.is_empty() => {
+                args.push("--uid".to_string());
+                args.extend(uid.iter().cloned());
+            }
+            _ => {}
         }
         args.extend(item.cloned());
         if let Some(list) = list {
@@ -334,10 +347,74 @@ pub struct GroceryItem {
     pub order: i64,
 }
 
+impl GroceryItem {
+    fn quantity_prefix(&self) -> &str {
+        let quantity = self.quantity.trim();
+        match self.name.trim().strip_prefix(quantity) {
+            Some(rest) if rest.is_empty() || rest.starts_with(char::is_whitespace) => quantity,
+            _ => "",
+        }
+    }
+
+    fn description(&self) -> &str {
+        self.name.trim()[self.quantity_prefix().len()..].trim()
+    }
+
+    fn merge_key(&self) -> (String, String) {
+        (
+            self.ingredient.trim().to_lowercase(),
+            self.description().to_lowercase(),
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroceryEntry {
+    pub name: String,
+    pub uids: Vec<String>,
+}
+
+impl GroceryEntry {
+    pub fn remove_command(&self) -> GroceryCommand {
+        GroceryCommand::Remove {
+            item: None,
+            list: None,
+            uid: self.uids.clone(),
+        }
+    }
+}
+
+fn merge(items: &[&GroceryItem]) -> GroceryEntry {
+    let uids = items.iter().map(|item| item.uid.clone()).collect();
+    let name = match items {
+        [item] => item.name.clone(),
+        _ => {
+            let quantity =
+                crate::quantity::combine(items.iter().map(|item| item.quantity_prefix()));
+            format!("{quantity} {}", items[0].description())
+                .trim()
+                .to_string()
+        }
+    };
+    GroceryEntry { name, uids }
+}
+
+fn merge_duplicates(items: &[GroceryItem]) -> Vec<GroceryEntry> {
+    let mut groups: Vec<((String, String), Vec<&GroceryItem>)> = Vec::new();
+    for item in items {
+        let key = item.merge_key();
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, group)) => group.push(item),
+            None => groups.push((key, vec![item])),
+        }
+    }
+    groups.iter().map(|(_, group)| merge(group)).collect()
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AisleGroup {
     pub aisle: String,
-    pub items: Vec<GroceryItem>,
+    pub items: Vec<GroceryEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -369,9 +446,11 @@ struct AisleJson {
     order_flag: i64,
 }
 
+type AisleRank = (u8, usize, String);
+
 fn group_by_aisle(mut items: Vec<GroceryItem>, aisle_order: &[String]) -> Vec<AisleGroup> {
     items.sort_by_key(|item| item.order);
-    let mut groups: Vec<((u8, usize, String), AisleGroup)> = Vec::new();
+    let mut groups: Vec<(AisleRank, String, Vec<GroceryItem>)> = Vec::new();
     for item in items {
         let aisle = item.aisle.trim().to_string();
         let rank = if aisle.is_empty() {
@@ -385,26 +464,26 @@ fn group_by_aisle(mut items: Vec<GroceryItem>, aisle_order: &[String]) -> Vec<Ai
                 None => (1, 0, aisle.to_lowercase()),
             }
         };
-        match groups.iter_mut().find(|(r, _)| *r == rank) {
-            Some((_, group)) => group.items.push(item),
+        match groups.iter_mut().find(|(r, _, _)| *r == rank) {
+            Some((_, _, group)) => group.push(item),
             None => {
                 let name = match rank.0 {
                     0 => aisle_order[rank.1].clone(),
                     2 => OTHER_AISLE.to_string(),
                     _ => aisle,
                 };
-                groups.push((
-                    rank,
-                    AisleGroup {
-                        aisle: name,
-                        items: vec![item],
-                    },
-                ));
+                groups.push((rank, name, vec![item]));
             }
         }
     }
-    groups.sort_by(|(a, _), (b, _)| a.cmp(b));
-    groups.into_iter().map(|(_, group)| group).collect()
+    groups.sort_by(|(a, _, _), (b, _, _)| a.cmp(b));
+    groups
+        .into_iter()
+        .map(|(_, aisle, items)| AisleGroup {
+            aisle,
+            items: merge_duplicates(&items),
+        })
+        .collect()
 }
 
 pub fn parse_lists(output: &str) -> Result<Vec<GroceryList>> {
@@ -590,8 +669,9 @@ mod tests {
     #[test]
     fn list_flag_is_passed_through() {
         let remove = GroceryCommand::Remove {
-            item: "Nails".to_string(),
+            item: Some("Nails".to_string()),
             list: Some("Hardware".to_string()),
+            uid: Vec::new(),
         };
         assert_eq!(
             args(&remove, None)[4..],
@@ -717,7 +797,7 @@ mod tests {
             names(&lists[0].aisles),
             [("Other".to_string(), vec!["Nails".to_string()])]
         );
-        assert_eq!(lists[1].aisles[0].items[0].uid, "5");
+        assert_eq!(lists[1].aisles[0].items[0].uids, ["5"]);
     }
 
     #[test]
@@ -725,6 +805,67 @@ mod tests {
         let empty = r#"{"lists": [{"uid": "G", "name": "Groceries", "default": true, "items": []}], "aisles": []}"#;
         assert!(default_list(parse_lists(empty).unwrap()).is_empty());
         assert!(default_list(parse_lists(r#"{"lists": []}"#).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn duplicates_in_an_aisle_merge_into_one_entry_with_every_uid() {
+        let json = r#"{"lists": [{"uid": "G", "name": "Groceries", "default": true, "items": [
+          {"uid": "a", "name": "20 g Parmesan cheese, plus extra for serving", "ingredient": "parmesan cheese", "quantity": "20 g", "aisle": "Dairy", "order_flag": 0},
+          {"uid": "b", "name": "zest and juice of 1 lemon", "ingredient": "and juice of 1 lemon", "quantity": "zest", "aisle": "Produce", "order_flag": 1},
+          {"uid": "c", "name": "20 g Parmesan cheese, plus extra for serving", "ingredient": "parmesan cheese", "quantity": "20 g", "aisle": "Dairy", "order_flag": 2},
+          {"uid": "d", "name": "½ a bunch of parsley", "ingredient": "a bunch of parsley", "quantity": "½", "aisle": "Produce", "order_flag": 3},
+          {"uid": "e", "name": "zest and juice of 1 lemon", "ingredient": "and juice of 1 lemon", "quantity": "zest", "aisle": "Produce", "order_flag": 4},
+          {"uid": "f", "name": "½ a bunch of parsley", "ingredient": "a bunch of parsley", "quantity": "½", "aisle": "Produce", "order_flag": 5},
+          {"uid": "g", "name": "milk", "ingredient": "milk", "quantity": "", "aisle": "Dairy", "order_flag": 6},
+          {"uid": "h", "name": "milk", "ingredient": "milk", "quantity": "", "aisle": "Dairy", "order_flag": 7},
+          {"uid": "i", "name": "20 g Parmesan cheese", "ingredient": "parmesan cheese", "quantity": "20 g", "aisle": "Dairy", "order_flag": 8}
+        ]}]}"#;
+        let entry = |name: &str, uids: &[&str]| GroceryEntry {
+            name: name.to_string(),
+            uids: uids.iter().map(|u| u.to_string()).collect(),
+        };
+        let groups = default_list(parse_lists(json).unwrap());
+        assert_eq!(
+            groups[0].items,
+            [
+                entry("40 g Parmesan cheese, plus extra for serving", &["a", "c"]),
+                entry("milk", &["g", "h"]),
+                entry("20 g Parmesan cheese", &["i"]),
+            ]
+        );
+        assert_eq!(
+            groups[1].items,
+            [
+                entry("zest + zest and juice of 1 lemon", &["b", "e"]),
+                entry("1 a bunch of parsley", &["d", "f"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn quantity_prefix_must_end_on_a_word_boundary() {
+        let item = GroceryItem {
+            uid: "1".to_string(),
+            name: "20 g cheese".to_string(),
+            ingredient: "cheese".to_string(),
+            quantity: "2".to_string(),
+            aisle: String::new(),
+            order: 0,
+        };
+        assert_eq!(item.description(), "20 g cheese");
+    }
+
+    #[test]
+    fn remove_by_uid_passes_every_uid() {
+        let remove = GroceryEntry {
+            name: "40 g Parmesan".to_string(),
+            uids: vec!["a".to_string(), "c".to_string()],
+        }
+        .remove_command();
+        assert_eq!(
+            args(&remove, None)[4..],
+            [DEFAULT_IMAGE, "remove", "--uid", "a", "c"]
+        );
     }
 
     #[test]
