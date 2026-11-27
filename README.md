@@ -227,7 +227,7 @@ With `email` and `password` set, commands never stop at a login prompt: the cont
 # Log in (prompts for your Paprika email and password inside the container)
 project-switch grocery auth
 
-# Show unpurchased items on every grocery list
+# Show unpurchased items on every grocery list, grouped by aisle
 project-switch grocery list
 
 # Add to / remove from the default list, or a named one (case-insensitive)
@@ -240,11 +240,12 @@ project-switch grocery remove "Nails" --list "Hardware"
 - Without `email`/`password`, a missing token, or one Paprika rejects, fails with a prompt to run `project-switch grocery auth`.
 - Other container errors (Docker not running, an unknown list or item) are printed as-is.
 
-With `paprika:` configured, the launcher (`project-switch list` and the GUI) gets a built-in `grocery` item. `grocery milk` adds Milk to the default list; in the GUI it runs in the background and failures show in the error banner. In `project-switch list`, Enter on `grocery` alone shows the default list's items and removes the one you pick.
+With `paprika:` configured, the launcher (`project-switch list` and the GUI) gets a built-in `grocery` item. `grocery milk` adds Milk to the default list; in the GUI it runs in the background and failures show in the error banner. In `project-switch list`, Enter on `grocery` alone shows the default list's items, each prefixed with its aisle in Paprika's aisle order, and removes the one you pick.
 
 In the GUI, Enter on `grocery` alone opens an in-window picker of the default list (it shows a loading state while the container runs):
 
-- Type to filter the items; Enter removes the highlighted one.
+- Items sit under grey aisle headings in Paprika's aisle order, with items that have no aisle last under Other. Headings can't be selected; Up/Down move between items.
+- Type to filter the items (headings with no matching item are hidden); Enter removes the highlighted one.
 - If the filter matches nothing, the picker offers `+ Add "<filter>"`; Enter adds it.
 - The list refreshes after each change. Esc returns to the item list.
 - Errors, including a missing or rejected token, show in the error banner.

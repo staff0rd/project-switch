@@ -1,6 +1,7 @@
 use crate::config::PaprikaConfig;
 use anyhow::{Context, Result};
 use clap::Subcommand;
+use serde::Deserialize;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,6 @@ const TOKEN_FILE: &str = "token";
 const PROMPT_WITHOUT_TTY_ERROR: &str = "credentials not provided";
 const LOGIN_FAILED_ERROR: &str = "login failed";
 const EMAIL_PROMPT: &str = "Paprika email: ";
-const DEFAULT_LIST_MARKER: &str = " (default)";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Stdin {
@@ -88,6 +88,9 @@ impl GroceryCommand {
             GroceryCommand::Remove { item, list } => ("remove", Some(item), list.as_ref()),
         };
         let mut args = vec![name.to_string()];
+        if *self == GroceryCommand::List {
+            args.push("--json".to_string());
+        }
         args.extend(item.cloned());
         if let Some(list) = list {
             args.extend(["--list".to_string(), list.clone()]);
@@ -315,15 +318,118 @@ pub fn run(config: &PaprikaConfig, command: &GroceryCommand) -> Result<RunOutput
     })
 }
 
-pub fn parse_default_list(output: &str) -> Vec<String> {
-    output
-        .lines()
-        .skip_while(|line| !line.ends_with(DEFAULT_LIST_MARKER) || line.starts_with(' '))
-        .skip(1)
-        .take_while(|line| line.starts_with(' '))
-        .filter_map(|line| line.trim_start().strip_prefix("- "))
-        .map(str::to_string)
-        .collect()
+pub const OTHER_AISLE: &str = "Other";
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct GroceryItem {
+    pub uid: String,
+    pub name: String,
+    #[serde(default)]
+    pub ingredient: String,
+    #[serde(default)]
+    pub quantity: String,
+    #[serde(default)]
+    pub aisle: String,
+    #[serde(default, rename = "order_flag")]
+    pub order: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AisleGroup {
+    pub aisle: String,
+    pub items: Vec<GroceryItem>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroceryList {
+    pub name: String,
+    pub default: bool,
+    pub aisles: Vec<AisleGroup>,
+}
+
+#[derive(Deserialize)]
+struct ListJson {
+    lists: Vec<ListJsonList>,
+    #[serde(default)]
+    aisles: Vec<AisleJson>,
+}
+
+#[derive(Deserialize)]
+struct ListJsonList {
+    name: Option<String>,
+    #[serde(default)]
+    default: bool,
+    items: Vec<GroceryItem>,
+}
+
+#[derive(Deserialize)]
+struct AisleJson {
+    name: String,
+    #[serde(default)]
+    order_flag: i64,
+}
+
+fn group_by_aisle(mut items: Vec<GroceryItem>, aisle_order: &[String]) -> Vec<AisleGroup> {
+    items.sort_by_key(|item| item.order);
+    let mut groups: Vec<((u8, usize, String), AisleGroup)> = Vec::new();
+    for item in items {
+        let aisle = item.aisle.trim().to_string();
+        let rank = if aisle.is_empty() {
+            (2, 0, String::new())
+        } else {
+            match aisle_order
+                .iter()
+                .position(|known| known.eq_ignore_ascii_case(&aisle))
+            {
+                Some(i) => (0, i, String::new()),
+                None => (1, 0, aisle.to_lowercase()),
+            }
+        };
+        match groups.iter_mut().find(|(r, _)| *r == rank) {
+            Some((_, group)) => group.items.push(item),
+            None => {
+                let name = match rank.0 {
+                    0 => aisle_order[rank.1].clone(),
+                    2 => OTHER_AISLE.to_string(),
+                    _ => aisle,
+                };
+                groups.push((
+                    rank,
+                    AisleGroup {
+                        aisle: name,
+                        items: vec![item],
+                    },
+                ));
+            }
+        }
+    }
+    groups.sort_by(|(a, _), (b, _)| a.cmp(b));
+    groups.into_iter().map(|(_, group)| group).collect()
+}
+
+pub fn parse_lists(output: &str) -> Result<Vec<GroceryList>> {
+    let json: ListJson = serde_json::from_str(output.trim())
+        .context("Unexpected `list --json` output from the Paprika container")?;
+    let mut aisles = json.aisles;
+    aisles.sort_by_key(|aisle| aisle.order_flag);
+    let aisle_order: Vec<String> = aisles.into_iter().map(|aisle| aisle.name).collect();
+    Ok(json
+        .lists
+        .into_iter()
+        .map(|list| GroceryList {
+            name: list.name.unwrap_or_else(|| "(unnamed list)".to_string()),
+            default: list.default,
+            aisles: group_by_aisle(list.items, &aisle_order),
+        })
+        .collect())
+}
+
+pub fn default_list(lists: Vec<GroceryList>) -> Vec<AisleGroup> {
+    lists
+        .into_iter()
+        .find(|list| list.default)
+        .map(|list| list.aisles)
+        .unwrap_or_default()
 }
 
 pub fn authenticate(config: &PaprikaConfig) -> Result<String> {
@@ -465,7 +571,15 @@ mod tests {
     fn non_auth_commands_are_not_interactive() {
         assert_eq!(
             args(&GroceryCommand::List, None),
-            ["run", "--rm", "--mount", MOUNT, DEFAULT_IMAGE, "list"]
+            [
+                "run",
+                "--rm",
+                "--mount",
+                MOUNT,
+                DEFAULT_IMAGE,
+                "list",
+                "--json"
+            ]
         );
         assert_eq!(
             args(&add("Milk", None), None)[3..],
@@ -550,17 +664,72 @@ mod tests {
         );
     }
 
-    #[test]
-    fn default_list_items_are_parsed_from_list_output() {
-        let output = "Hardware\n  - Nails\n\nGroceries (default)\n  - Milk\n  - Oat milk\n\nParty\n  - Cake\n\n";
-        assert_eq!(parse_default_list(output), ["Milk", "Oat milk"]);
+    const LIST_JSON: &str = r#"{
+      "lists": [
+        {"uid": "H", "name": "Hardware", "default": false,
+         "items": [{"uid": "1", "name": "Nails", "ingredient": "", "quantity": "", "aisle": "", "order_flag": 0}]},
+        {"uid": "G", "name": "Groceries", "default": true, "items": [
+          {"uid": "2", "name": "nuggets", "ingredient": "nuggets", "quantity": "", "aisle": "", "order_flag": 1},
+          {"uid": "3", "name": "milk", "ingredient": "milk", "quantity": "", "aisle": "Dairy", "order_flag": 5},
+          {"uid": "4", "name": "lemon", "ingredient": "lemon", "quantity": "", "aisle": "Produce", "order_flag": 2},
+          {"uid": "5", "name": "butter", "ingredient": "butter", "quantity": "", "aisle": "dairy", "order_flag": 3},
+          {"uid": "6", "name": "widget", "ingredient": "widget", "quantity": "", "aisle": "Gadgets", "order_flag": 4}
+        ]}
+      ],
+      "aisles": [
+        {"uid": "p", "name": "Produce", "order_flag": 7},
+        {"uid": "d", "name": "Dairy", "order_flag": 2}
+      ]
+    }"#;
+
+    fn names(groups: &[AisleGroup]) -> Vec<(String, Vec<String>)> {
+        groups
+            .iter()
+            .map(|g| {
+                let items = g.items.iter().map(|i| i.name.clone()).collect();
+                (g.aisle.clone(), items)
+            })
+            .collect()
     }
 
     #[test]
-    fn empty_default_list_has_no_items() {
-        let output = "Groceries (default)\n  (no items)\n\nHardware\n  - Nails\n\n";
-        assert!(parse_default_list(output).is_empty());
-        assert!(parse_default_list("").is_empty());
+    fn default_list_is_grouped_in_paprika_aisle_order_with_other_last() {
+        let groups = default_list(parse_lists(LIST_JSON).unwrap());
+        let expected = [
+            ("Dairy", vec!["butter", "milk"]),
+            ("Produce", vec!["lemon"]),
+            ("Gadgets", vec!["widget"]),
+            ("Other", vec!["nuggets"]),
+        ]
+        .map(|(aisle, items)| {
+            let items = items.into_iter().map(str::to_string).collect();
+            (aisle.to_string(), items)
+        });
+        assert_eq!(names(&groups), expected);
+    }
+
+    #[test]
+    fn every_list_is_parsed() {
+        let lists = parse_lists(LIST_JSON).unwrap();
+        assert_eq!(lists[0].name, "Hardware");
+        assert!(!lists[0].default);
+        assert_eq!(
+            names(&lists[0].aisles),
+            [("Other".to_string(), vec!["Nails".to_string()])]
+        );
+        assert_eq!(lists[1].aisles[0].items[0].uid, "5");
+    }
+
+    #[test]
+    fn empty_or_missing_default_list_has_no_items() {
+        let empty = r#"{"lists": [{"uid": "G", "name": "Groceries", "default": true, "items": []}], "aisles": []}"#;
+        assert!(default_list(parse_lists(empty).unwrap()).is_empty());
+        assert!(default_list(parse_lists(r#"{"lists": []}"#).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn non_json_list_output_is_an_error() {
+        assert!(parse_lists("Groceries (default)\n  - Milk\n").is_err());
     }
 
     #[test]

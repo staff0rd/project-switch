@@ -17,6 +17,7 @@ const NOW_LINE_REFRESH: Duration = Duration::from_secs(30);
 
 pub const ERROR_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 110, 110);
 const CURRENT_COLOR: egui::Color32 = egui::Color32::from_rgb(100, 200, 100);
+const AISLE_HEADING_COLOR: egui::Color32 = egui::Color32::from_rgb(140, 140, 140);
 
 /// Keep the highlighted row on screen when the keyboard moved the selection.
 fn keep_selected_visible(response: &egui::Response, is_selected: bool, key_moved: bool) {
@@ -186,6 +187,50 @@ fn activate_grocery(
         .spawn_action(move || crate::commands::grocery::run_with_loaded_config(&command).map(drop));
 }
 
+fn render_grocery_rows(
+    ui: &mut egui::Ui,
+    rows: &[GroceryRow],
+    selected: usize,
+    key_moved: bool,
+) -> Option<usize> {
+    let mut clicked = None;
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        if rows.is_empty() {
+            empty_list_label(
+                ui,
+                "The default grocery list is empty: type an item to add it",
+            );
+        }
+        let mut index = 0;
+        for row in rows {
+            let text = match row {
+                GroceryRow::Heading(aisle) => {
+                    ui.add_space(4.0);
+                    let heading = egui::RichText::new(aisle.to_uppercase())
+                        .size(13.0)
+                        .color(AISLE_HEADING_COLOR)
+                        .extra_letter_spacing(0.8);
+                    ui.add(egui::Label::new(heading).selectable(false));
+                    continue;
+                }
+                GroceryRow::Item(item) => egui::RichText::new(format!("   {item}")),
+                GroceryRow::Add(item) => {
+                    egui::RichText::new(format!("+  Add \"{item}\"")).color(CURRENT_COLOR)
+                }
+            };
+            let is_selected = index == selected;
+            let text = if is_selected { text.strong() } else { text };
+            let response = ui.selectable_label(is_selected, text);
+            if response.clicked() {
+                clicked = Some(index);
+            }
+            keep_selected_visible(&response, is_selected, key_moved);
+            index += 1;
+        }
+    });
+    clicked
+}
+
 fn render_grocery_picker(
     ui: &mut egui::Ui,
     state: &mut WindowState,
@@ -199,25 +244,10 @@ fn render_grocery_picker(
         return;
     }
     let rows = state.grocery_rows();
-    let selected = navigate_rows(state, rows.len(), key_down, key_up);
+    let selected = navigate_rows(state, state.grocery_selectable_count(), key_down, key_up);
 
     let activate = key_enter || {
-        let labels = rows
-            .iter()
-            .map(|row| match row {
-                GroceryRow::Item(item) => egui::RichText::new(format!("   {item}")),
-                GroceryRow::Add(item) => {
-                    egui::RichText::new(format!("+  Add \"{item}\"")).color(CURRENT_COLOR)
-                }
-            })
-            .collect();
-        let clicked = render_rows(
-            ui,
-            labels,
-            selected,
-            key_down || key_up,
-            "The default grocery list is empty: type an item to add it",
-        );
+        let clicked = render_grocery_rows(ui, &rows, selected, key_down || key_up);
         if let Some(i) = clicked {
             state.selected = i;
         }

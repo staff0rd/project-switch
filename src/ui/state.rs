@@ -13,7 +13,7 @@ use crate::launcher::picker::PickerState;
 use crate::launcher::{
     eval_calc_input, filter_items, is_file_path, order_recent_keys, CalcResult, ListItem,
 };
-use crate::paprika::GroceryCommand;
+use crate::paprika::{AisleGroup, GroceryCommand};
 use crate::ui::calendar::Freshness;
 use chrono::NaiveDate;
 use std::collections::BTreeMap;
@@ -86,8 +86,8 @@ pub struct WindowState {
     on_demand_days: BTreeMap<NaiveDate, OnDemandDay>,
     action_tx: Sender<String>,
     action_rx: Receiver<String>,
-    grocery_tx: Sender<Result<Vec<String>, String>>,
-    grocery_rx: Receiver<Result<Vec<String>, String>>,
+    grocery_tx: Sender<Result<Vec<AisleGroup>, String>>,
+    grocery_rx: Receiver<Result<Vec<AisleGroup>, String>>,
     calendar_tx: Sender<Result<CalendarContent, String>>,
     calendar_rx: Receiver<Result<CalendarContent, String>>,
     day_tx: Sender<(NaiveDate, Result<CalendarContent, String>)>,
@@ -434,7 +434,7 @@ impl WindowState {
 
     pub fn spawn_grocery<F>(&mut self, action: F)
     where
-        F: FnOnce() -> anyhow::Result<Vec<String>> + Send + 'static,
+        F: FnOnce() -> anyhow::Result<Vec<AisleGroup>> + Send + 'static,
     {
         if let Some(picker) = self.grocery_picker.as_mut() {
             picker.loading = true;
@@ -448,6 +448,13 @@ impl WindowState {
         self.grocery_picker
             .as_ref()
             .map(|picker| picker.rows(&self.input))
+            .unwrap_or_default()
+    }
+
+    pub fn grocery_selectable_count(&self) -> usize {
+        self.grocery_picker
+            .as_ref()
+            .map(|picker| picker.selectable_count(&self.input))
             .unwrap_or_default()
     }
 
@@ -1502,12 +1509,8 @@ mod tests {
         assert!(state.browser_picker.is_none());
     }
 
-    fn grocery_items() -> Vec<String> {
-        vec![
-            "Milk".to_string(),
-            "Oat milk".to_string(),
-            "Eggs".to_string(),
-        ]
+    fn grocery_items() -> Vec<AisleGroup> {
+        crate::launcher::grocery_picker::tests::sample_aisles()
     }
 
     fn settle(state: &mut WindowState) {
@@ -1536,14 +1539,14 @@ mod tests {
         state.spawn_grocery(|| Ok(grocery_items()));
         settle(&mut state);
         assert!(!state.grocery_picker.as_ref().unwrap().loading);
-        assert_eq!(state.grocery_rows().len(), 3);
+        assert_eq!(state.grocery_rows().len(), 5);
     }
 
     #[test]
     fn enter_on_highlighted_grocery_item_removes_it() {
         let mut state = state_in_grocery_picker();
         state.set_input("milk".to_string());
-        state.navigate_down_bounded(state.grocery_rows().len());
+        state.navigate_down_bounded(state.grocery_selectable_count());
         assert_eq!(
             state.grocery_command(),
             Some(GroceryCommand::Remove {
@@ -1571,11 +1574,22 @@ mod tests {
     fn grocery_change_clears_filter_and_refreshes_list() {
         let mut state = state_in_grocery_picker();
         state.set_input("eggs".to_string());
-        state.spawn_grocery(|| Ok(vec!["Milk".to_string()]));
+        state.spawn_grocery(|| {
+            Ok(vec![crate::launcher::grocery_picker::tests::aisle(
+                "Dairy",
+                &["Milk"],
+            )])
+        });
         assert_eq!(state.input, "");
         assert!(state.grocery_picker.as_ref().unwrap().loading);
         settle(&mut state);
-        assert_eq!(state.grocery_rows(), [GroceryRow::Item("Milk".to_string())]);
+        assert_eq!(
+            state.grocery_rows(),
+            [
+                GroceryRow::Heading("Dairy".to_string()),
+                GroceryRow::Item("Milk".to_string())
+            ]
+        );
     }
 
     #[test]
@@ -1586,7 +1600,7 @@ mod tests {
         assert_eq!(state.error.as_deref(), Some(crate::paprika::AUTH_HINT));
         let picker = state.grocery_picker.as_ref().unwrap();
         assert!(!picker.loading);
-        assert_eq!(state.grocery_rows().len(), 3);
+        assert_eq!(state.grocery_rows().len(), 5);
     }
 
     #[test]
