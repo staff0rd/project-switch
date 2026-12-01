@@ -94,6 +94,13 @@ fn main() {
     let shortcuts_enabled = config::read_shortcuts_enabled();
     let shortcuts_item = CheckMenuItem::new("Shortcuts", true, shortcuts_enabled, None);
     let shortcuts_id = shortcuts_item.id().clone();
+    #[cfg(windows)]
+    let start_at_login_item = CheckMenuItem::new(
+        "Start at login",
+        true,
+        platform::start_at_login_registered(),
+        None,
+    );
     let mut webservers: Vec<WebserverSlot> = config::read_webservers()
         .into_iter()
         .map(WebserverSlot::new)
@@ -102,6 +109,9 @@ fn main() {
     let exit_id = exit_item.id().clone();
     menu.append(&open_item).expect("Failed to add menu item");
     menu.append(&shortcuts_item).expect("Failed to add menu item");
+    #[cfg(windows)]
+    menu.append(&start_at_login_item)
+        .expect("Failed to add menu item");
     for slot in &webservers {
         menu.append(slot.submenu())
             .expect("Failed to add menu item");
@@ -158,6 +168,16 @@ fn main() {
 
             Event::UserEvent(UserEvent::Menu(event)) => {
                 if webservers.iter_mut().any(|slot| slot.handle(event.id())) {
+                    return;
+                }
+                #[cfg(windows)]
+                if event.id() == start_at_login_item.id() {
+                    if platform::start_at_login_registered() {
+                        platform::unregister_start_at_login();
+                    } else {
+                        platform::register_start_at_login();
+                    }
+                    start_at_login_item.set_checked(platform::start_at_login_registered());
                     return;
                 }
                 if event.id() == &open_id {

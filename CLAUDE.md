@@ -22,7 +22,7 @@ A background Windows service that registers a global ALT+SPACE hotkey. When trig
 - System tray app (`#![windows_subsystem = "windows"]`) — no console window
 - Uses `tray-icon` + `muda` crates for notification area icon with right-click "Exit" menu
 - Uses `RegisterHotKey` with `MOD_ALT | MOD_NOREPEAT` and `PeekMessageW` polling with 50ms sleep
-- Auto-start: create a shortcut in `shell:startup` (Win+R -> `shell:startup`)
+- Auto-start: tray menu **Start at login** (Windows) registers a per-user At-log-on scheduled task `project-switch-hotkey` running `%LOCALAPPDATA%\project-switch\project-switch-hotkey.exe` (falls back to an `HKCU\...\Run` entry if task creation is refused) and deletes any legacy `shell:startup` shortcut
 
 ## Building
 

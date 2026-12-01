@@ -12,7 +12,7 @@ use windows::Win32::System::Threading::{
     OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
 };
 
-const CREATE_NO_WINDOW: u32 = 0x08000000;
+pub(super) const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 const PROCESS_COMMAND_LINE_INFORMATION: PROCESSINFOCLASS = PROCESSINFOCLASS(60);
 
@@ -27,7 +27,7 @@ struct UnicodeString {
 
 /// The daemon is a GUI-subsystem binary with no console, so stderr alone would
 /// discard the message; the log file is the only place a failure survives.
-fn warn(message: &str) {
+pub(super) fn warn(message: &str) {
     eprintln!("{message}");
     crate::log::append_error(message);
 }
@@ -36,7 +36,7 @@ pub fn binary_name() -> &'static str {
     "project-switch.exe"
 }
 
-fn local_dir() -> Option<PathBuf> {
+pub(super) fn local_dir() -> Option<PathBuf> {
     env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("project-switch"))
 }
 

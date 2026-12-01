@@ -28,6 +28,12 @@ copy bin\windows\project-switch.exe C:\path\to\your\PATH\
 sudo cp bin/linux/project-switch /usr/local/bin/
 ```
 
+### Hotkey auto-start
+
+**Windows:** tick **Start at login** in the `project-switch-hotkey` tray menu. It registers a per-user At-log-on scheduled task (`project-switch-hotkey`) that launches `%LOCALAPPDATA%\project-switch\project-switch-hotkey.exe` at session start, ahead of the `Run` key apps and Explorer's Startup folder, and deletes any old `project-switch` shortcut in `shell:startup`. If Windows refuses to create the task, an `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` entry is registered instead. Untick it to remove both. The tick shows what is actually registered.
+
+**macOS:** run `bin/macos/start-hotkey.sh`.
+
 ## Usage
 
 ```bash
