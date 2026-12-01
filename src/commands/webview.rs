@@ -294,17 +294,21 @@ fn seed_geometry<T>(
     (placement, saved)
 }
 
-/// Build the "is this URL external?" predicate for a webview showing `url`: an
-/// http(s) target whose origin differs from the configured origin is external
-/// and handed to the system browser; same-origin and non-http(s) targets (None
-/// origin, e.g. about:/error pages) stay inside the webview.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn external_predicate(url: &str) -> impl Fn(&str) -> bool + Clone {
+    let initial_url = url.to_string();
     let initial_origin = crate::utils::url::origin_of(url);
     move |target: &str| match crate::utils::url::origin_of(target) {
         Some(origin) => initial_origin.as_deref() != Some(origin.as_str()),
-        None => false,
+        None => target != initial_url && !is_webview_internal(target),
     }
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+fn is_webview_internal(url: &str) -> bool {
+    const INTERNAL: [&str; 4] = ["about:blank", "about:srcdoc", "data:", "blob:"];
+    let lower = url.to_ascii_lowercase();
+    INTERNAL.iter().any(|prefix| lower.starts_with(prefix))
 }
 
 /// Holds the loopback port the running webview listens on for forwarded URLs.
@@ -1045,4 +1049,36 @@ pub fn summon_or_open(
     _maximized: bool,
 ) -> Result<()> {
     anyhow::bail!("The webview window is not supported on this platform")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::external_predicate;
+
+    const APP: &str = "http://localhost:3000/sessions";
+
+    #[test]
+    fn about_url_is_external() {
+        let is_external = external_predicate(APP);
+        assert!(is_external("about:debugging#/runtime/this-firefox"));
+    }
+
+    #[test]
+    fn same_origin_http_url_is_internal() {
+        let is_external = external_predicate(APP);
+        assert!(!is_external("http://localhost:3000/sessions/42"));
+    }
+
+    #[test]
+    fn cross_origin_https_url_is_external() {
+        let is_external = external_predicate(APP);
+        assert!(is_external("https://example.com/docs"));
+    }
+
+    #[test]
+    fn webview_internal_schemes_are_internal() {
+        let is_external = external_predicate(APP);
+        assert!(!is_external("about:blank"));
+        assert!(!is_external("data:text/html,hi"));
+    }
 }
