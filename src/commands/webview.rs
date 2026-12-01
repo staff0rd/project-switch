@@ -306,9 +306,13 @@ fn external_predicate(url: &str) -> impl Fn(&str) -> bool + Clone {
 
 #[cfg(any(windows, target_os = "macos", test))]
 fn is_webview_internal(url: &str) -> bool {
-    const INTERNAL: [&str; 4] = ["about:blank", "about:srcdoc", "data:", "blob:"];
+    const INTERNAL_PAGES: [&str; 2] = ["about:blank", "about:srcdoc"];
+    const INTERNAL_SCHEMES: [&str; 2] = ["data:", "blob:"];
     let lower = url.to_ascii_lowercase();
-    INTERNAL.iter().any(|prefix| lower.starts_with(prefix))
+    INTERNAL_PAGES.contains(&lower.as_str())
+        || INTERNAL_SCHEMES
+            .iter()
+            .any(|scheme| lower.starts_with(scheme))
 }
 
 /// Holds the loopback port the running webview listens on for forwarded URLs.
@@ -1061,6 +1065,12 @@ mod tests {
     fn about_url_is_external() {
         let is_external = external_predicate(APP);
         assert!(is_external("about:debugging#/runtime/this-firefox"));
+    }
+
+    #[test]
+    fn blocked_about_url_is_external() {
+        let is_external = external_predicate(APP);
+        assert!(is_external("about:blank#blocked"));
     }
 
     #[test]
