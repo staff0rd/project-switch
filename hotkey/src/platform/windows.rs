@@ -27,13 +27,20 @@ struct UnicodeString {
 
 /// The daemon is a GUI-subsystem binary with no console, so stderr alone would
 /// discard the message; the log file is the only place a failure survives.
-pub(super) fn warn(message: &str) {
+pub fn warn(message: &str) {
     eprintln!("{message}");
     crate::log::append_error(message);
 }
 
 pub fn binary_name() -> &'static str {
     "project-switch.exe"
+}
+
+pub fn taskbar_ready() -> bool {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+
+    unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) }.is_ok_and(|hwnd| !hwnd.is_invalid())
 }
 
 pub(super) fn local_dir() -> Option<PathBuf> {

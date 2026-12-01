@@ -17,14 +17,47 @@ use global_hotkey::{
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
 };
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, Submenu};
+use std::time::{Duration, Instant};
 use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tray_icon::TrayIconBuilder;
+use tray_icon::{TrayIcon, TrayIconBuilder};
 use webserver_menu::WebserverSlot;
+
+const TRAY_RETRY: Duration = Duration::from_secs(1);
 
 enum UserEvent {
     Hotkey(global_hotkey::GlobalHotKeyEvent),
     Menu(muda::MenuEvent),
+}
+
+fn build_tray_icon(menu: &Menu) -> Option<TrayIcon> {
+    if !platform::taskbar_ready() {
+        return None;
+    }
+    let tooltip = if cfg!(target_os = "macos") {
+        "Project Switch (\u{2318}+Space)"
+    } else {
+        "Project Switch (ALT+SPACE)"
+    };
+    TrayIconBuilder::new()
+        .with_tooltip(tooltip)
+        .with_icon(icon::create_tray_icon())
+        .with_menu(Box::new(menu.clone()))
+        .build()
+        .map_err(|e| platform::warn(&format!("Failed to create tray icon: {e}")))
+        .ok()
+}
+
+fn schedule_wake(
+    control_flow: &mut ControlFlow,
+    tray_icon: &Option<TrayIcon>,
+    tray_retry_at: Option<Instant>,
+    webserver_due: Option<Instant>,
+) {
+    let tray_due = tray_retry_at.filter(|_| tray_icon.is_none());
+    if let Some(due) = tray_due.into_iter().chain(webserver_due).min() {
+        *control_flow = ControlFlow::WaitUntil(due);
+    }
 }
 
 fn main() {
@@ -125,10 +158,22 @@ fn main() {
     }
 
     let mut tray_icon = None;
+    let mut tray_retry_at: Option<Instant> = None;
     let mut current_monitor = saved_monitor;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
+
+        let now = Instant::now();
+        if tray_icon.is_none() && tray_retry_at.is_some_and(|at| now >= at) {
+            tray_icon = build_tray_icon(&menu);
+            tray_retry_at = Some(now + TRAY_RETRY);
+        }
+        let webserver_due = webservers
+            .iter_mut()
+            .filter_map(|slot| slot.poll_startup(now))
+            .min();
+        schedule_wake(control_flow, &tray_icon, tray_retry_at, webserver_due);
 
         match event {
             Event::NewEvents(StartCause::Init) => {
@@ -137,19 +182,9 @@ fn main() {
                 platform::hide_from_dock();
 
                 // Create tray icon once the event loop is running (required on macOS)
-                let tooltip = if cfg!(target_os = "macos") {
-                    "Project Switch (\u{2318}+Space)"
-                } else {
-                    "Project Switch (ALT+SPACE)"
-                };
-                tray_icon = Some(
-                    TrayIconBuilder::new()
-                        .with_tooltip(tooltip)
-                        .with_icon(icon::create_tray_icon())
-                        .with_menu(Box::new(menu.clone()))
-                        .build()
-                        .expect("Failed to create tray icon"),
-                );
+                tray_icon = build_tray_icon(&menu);
+                tray_retry_at = Some(now + TRAY_RETRY);
+                schedule_wake(control_flow, &tray_icon, tray_retry_at, webserver_due);
 
                 // Wake up the CFRunLoop so the icon appears immediately on macOS
                 #[cfg(target_os = "macos")]
@@ -190,6 +225,7 @@ fn main() {
                         slot.stop();
                     }
                     tray_icon.take();
+                    tray_retry_at = None;
                     *control_flow = ControlFlow::Exit;
                 } else {
                     for (i, item) in monitor_items.iter().enumerate() {

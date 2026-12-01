@@ -10,6 +10,14 @@ pub fn hide_from_dock() {
         .setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 }
 
+pub fn warn(message: &str) {
+    eprintln!("{message}");
+}
+
+pub fn taskbar_ready() -> bool {
+    true
+}
+
 pub fn binary_name() -> &'static str {
     "project-switch"
 }
