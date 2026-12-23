@@ -188,7 +188,7 @@ fn parse_resize(dir: &str) -> Option<tao::window::ResizeDirection> {
 /// Last known window placement, persisted across runs so the window reopens
 /// where it was closed. Stored as the physical-pixel outer rect (position and
 /// outer size) so it can be reapplied verbatim with `SetWindowPos`.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", test))]
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct SavedGeometry {
     x: i32,
@@ -209,21 +209,109 @@ fn load_geometry() -> Option<SavedGeometry> {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn save_geometry(window: &tao::window::Window) {
-    if window.is_maximized() {
-        return;
-    }
-    let Some(path) = geometry_path() else { return };
-    let Ok(pos) = window.outer_position() else {
-        return;
-    };
+fn outer_geometry(window: &tao::window::Window) -> Option<SavedGeometry> {
+    let pos = window.outer_position().ok()?;
     let size = window.outer_size();
-    let geo = SavedGeometry {
+    Some(SavedGeometry {
         x: pos.x,
         y: pos.y,
         width: size.width,
         height: size.height,
+    })
+}
+
+#[cfg(any(windows, test))]
+struct TemporaryPlace {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+#[cfg(any(windows, test))]
+fn is_temporary_place(geo: &SavedGeometry, temporary: &TemporaryPlace) -> bool {
+    const TOLERANCE_PX: u64 = 8;
+    let near = |actual: i64, expected: i32| actual.abs_diff(expected.into()) <= TOLERANCE_PX;
+    near(geo.x.into(), temporary.x)
+        && near(geo.y.into(), temporary.y)
+        && near(geo.width.into(), temporary.width)
+        && near(geo.height.into(), temporary.height)
+}
+
+#[cfg(windows)]
+mod assist_temporary_props {
+    use super::TemporaryPlace;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GetPropW, RemovePropW};
+
+    const X: PCWSTR = w!("assist-temporary-x");
+    const Y: PCWSTR = w!("assist-temporary-y");
+    const WIDTH: PCWSTR = w!("assist-temporary-width");
+    const HEIGHT: PCWSTR = w!("assist-temporary-height");
+
+    fn read_signed(hwnd: HWND, name: PCWSTR) -> i32 {
+        unsafe { GetPropW(hwnd, name) }.0 as isize as i32
+    }
+
+    pub fn read(hwnd: HWND) -> TemporaryPlace {
+        TemporaryPlace {
+            x: read_signed(hwnd, X),
+            y: read_signed(hwnd, Y),
+            width: read_signed(hwnd, WIDTH),
+            height: read_signed(hwnd, HEIGHT),
+        }
+    }
+
+    pub fn remove(hwnd: HWND) {
+        for name in [X, Y, WIDTH, HEIGHT] {
+            let _ = unsafe { RemovePropW(hwnd, name) };
+        }
+    }
+}
+
+#[cfg(windows)]
+fn native_handle(window: &tao::window::Window) -> windows::Win32::Foundation::HWND {
+    use tao::platform::windows::WindowExtWindows;
+
+    windows::Win32::Foundation::HWND(window.hwnd() as *mut core::ffi::c_void)
+}
+
+#[cfg(windows)]
+fn is_maximized_now(window: &tao::window::Window) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::IsZoomed;
+
+    unsafe { IsZoomed(native_handle(window)) }.as_bool()
+}
+
+#[cfg(target_os = "macos")]
+fn is_maximized_now(window: &tao::window::Window) -> bool {
+    window.is_maximized()
+}
+
+#[cfg(windows)]
+fn at_temporary_place_else_clear(window: &tao::window::Window, geo: &SavedGeometry) -> bool {
+    let hwnd = native_handle(window);
+    let at_temporary_place = is_temporary_place(geo, &assist_temporary_props::read(hwnd));
+    if !at_temporary_place {
+        assist_temporary_props::remove(hwnd);
+    }
+    at_temporary_place
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn save_geometry(window: &tao::window::Window) {
+    let Some(geo) = outer_geometry(window) else {
+        return;
     };
+    #[cfg(windows)]
+    if window.is_minimized() || at_temporary_place_else_clear(window, &geo) {
+        return;
+    }
+    if is_maximized_now(window) {
+        return;
+    }
+    let Some(path) = geometry_path() else { return };
     if let Ok(yaml) = serde_yaml::to_string(&geo) {
         let _ = std::fs::write(path, yaml);
     }
@@ -424,9 +512,7 @@ pub fn execute(
 ) -> Result<()> {
     use tao::event::{Event, WindowEvent};
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
-    use tao::platform::windows::WindowExtWindows;
     use tao::window::WindowBuilder;
-    use windows::Win32::Foundation::HWND;
     use wry::WebViewBuilder;
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -446,7 +532,7 @@ pub fn execute(
     }
     let window = builder.build(&event_loop)?;
 
-    let hwnd = HWND(window.hwnd() as *mut core::ffi::c_void);
+    let hwnd = native_handle(&window);
     enable_resize_frame(hwnd);
     if let Some(g) = saved {
         apply_geometry(hwnd, g);
@@ -1057,7 +1143,7 @@ pub fn summon_or_open(
 
 #[cfg(test)]
 mod tests {
-    use super::external_predicate;
+    use super::{external_predicate, is_temporary_place, SavedGeometry, TemporaryPlace};
 
     const APP: &str = "http://localhost:3000/sessions";
 
@@ -1090,5 +1176,94 @@ mod tests {
         let is_external = external_predicate(APP);
         assert!(!is_external("about:blank"));
         assert!(!is_external("data:text/html,hi"));
+    }
+
+    const TEMPORARY: TemporaryPlace = TemporaryPlace {
+        x: 100,
+        y: 200,
+        width: 960,
+        height: 1040,
+    };
+
+    fn matches_when_off_by(dx: i32, dy: i32, dw: i32, dh: i32) -> bool {
+        let geo = SavedGeometry {
+            x: TEMPORARY.x + dx,
+            y: TEMPORARY.y + dy,
+            width: (TEMPORARY.width + dw) as u32,
+            height: (TEMPORARY.height + dh) as u32,
+        };
+        is_temporary_place(&geo, &TEMPORARY)
+    }
+
+    #[test]
+    fn exact_rect_is_temporary() {
+        assert!(matches_when_off_by(0, 0, 0, 0));
+    }
+
+    #[test]
+    fn rect_8px_off_is_temporary() {
+        assert!(matches_when_off_by(8, 8, 8, 8));
+        assert!(matches_when_off_by(-8, -8, -8, -8));
+    }
+
+    #[test]
+    fn rect_9px_off_in_x_is_not_temporary() {
+        assert!(!matches_when_off_by(9, 0, 0, 0));
+        assert!(!matches_when_off_by(-9, 0, 0, 0));
+    }
+
+    #[test]
+    fn rect_9px_off_in_y_is_not_temporary() {
+        assert!(!matches_when_off_by(0, 9, 0, 0));
+        assert!(!matches_when_off_by(0, -9, 0, 0));
+    }
+
+    #[test]
+    fn rect_9px_off_in_width_is_not_temporary() {
+        assert!(!matches_when_off_by(0, 0, 9, 0));
+        assert!(!matches_when_off_by(0, 0, -9, 0));
+    }
+
+    #[test]
+    fn rect_9px_off_in_height_is_not_temporary() {
+        assert!(!matches_when_off_by(0, 0, 0, 9));
+        assert!(!matches_when_off_by(0, 0, 0, -9));
+    }
+
+    #[test]
+    fn negative_coordinates_are_compared_signed() {
+        let temporary = TemporaryPlace {
+            x: -1920,
+            y: -300,
+            ..TEMPORARY
+        };
+        let geo = SavedGeometry {
+            x: -1925,
+            y: -295,
+            width: 960,
+            height: 1040,
+        };
+        assert!(is_temporary_place(&geo, &temporary));
+        assert!(!is_temporary_place(
+            &SavedGeometry { x: 1920, ..geo },
+            &temporary
+        ));
+    }
+
+    #[test]
+    fn missing_properties_never_match_a_real_window() {
+        let missing = TemporaryPlace {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        };
+        let geo = SavedGeometry {
+            x: 0,
+            y: 0,
+            width: 960,
+            height: 1040,
+        };
+        assert!(!is_temporary_place(&geo, &missing));
     }
 }
