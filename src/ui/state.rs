@@ -2001,11 +2001,23 @@ mod tests {
 
     // --- Error surfacing (backlog a935) ---
 
-    #[test]
-    fn set_error_makes_hidden_window_visible() {
+    fn hidden_window() -> WindowState {
         let mut state = WindowState::new(sample_items(), vec![]);
         state.show();
         state.hide();
+        state
+    }
+
+    fn run_action(state: &mut WindowState, action: fn() -> anyhow::Result<()>) {
+        state.spawn_action(action);
+        while state.has_pending_actions() {
+            state.poll_actions();
+        }
+    }
+
+    #[test]
+    fn set_error_makes_hidden_window_visible() {
+        let mut state = hidden_window();
         state.set_error("boom".to_string());
         assert_eq!(state.visibility, Visibility::Visible);
         assert_eq!(state.error.as_deref(), Some("boom"));
@@ -2013,26 +2025,16 @@ mod tests {
 
     #[test]
     fn failed_action_surfaces_as_error() {
-        let mut state = WindowState::new(sample_items(), vec![]);
-        state.show();
-        state.hide();
-        state.spawn_action(|| -> anyhow::Result<()> { anyhow::bail!("no command found") });
-        while state.has_pending_actions() {
-            state.poll_actions();
-        }
+        let mut state = hidden_window();
+        run_action(&mut state, || anyhow::bail!("no command found"));
         assert_eq!(state.error.as_deref(), Some("no command found"));
         assert_eq!(state.visibility, Visibility::Visible);
     }
 
     #[test]
     fn successful_action_leaves_window_hidden() {
-        let mut state = WindowState::new(sample_items(), vec![]);
-        state.show();
-        state.hide();
-        state.spawn_action(|| -> anyhow::Result<()> { Ok(()) });
-        while state.has_pending_actions() {
-            state.poll_actions();
-        }
+        let mut state = hidden_window();
+        run_action(&mut state, || Ok(()));
         assert!(state.error.is_none());
         assert_eq!(state.visibility, Visibility::Hidden);
     }
