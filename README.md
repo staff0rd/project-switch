@@ -176,7 +176,7 @@ global:
     navigate: true           # also routes an open window to /?new
 ```
 
-Add `maximized: true` to have the command open the window maximised when it starts a new one, on the monitor its saved or default rect sits on. It has no effect when the window is already open. While the window is maximised its placement is not saved to `~/.project-switch-webview.yml`, so restoring it returns to the last un-maximised rect. `maximized` requires `webview: true`.
+Add `maximized: true` to have the command open the window maximised when it starts a new one, on the monitor its saved or default rect sits on. It has no effect when the window is already open. While the window is maximised its placement is not saved to `~/.project-switch-webview.yml`, so restoring it returns to the last un-maximised rect. On Windows, a minimised window's placement and the temporary places assist moves the window to are not saved either. `maximized` requires `webview: true`.
 
 ```yaml
 global:
