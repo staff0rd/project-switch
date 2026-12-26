@@ -220,6 +220,9 @@ fn outer_geometry(window: &tao::window::Window) -> Option<SavedGeometry> {
     })
 }
 
+#[cfg(any(windows, target_os = "macos", test))]
+const TEMPORARY_TOLERANCE_PX: u32 = 8;
+
 #[cfg(any(windows, test))]
 struct TemporaryPlace {
     x: i32,
@@ -230,12 +233,42 @@ struct TemporaryPlace {
 
 #[cfg(any(windows, test))]
 fn is_temporary_place(geo: &SavedGeometry, temporary: &TemporaryPlace) -> bool {
-    const TOLERANCE_PX: u64 = 8;
-    let near = |actual: i64, expected: i32| actual.abs_diff(expected.into()) <= TOLERANCE_PX;
+    let near = |actual: i64, expected: i32| {
+        actual.abs_diff(expected.into()) <= TEMPORARY_TOLERANCE_PX.into()
+    };
     near(geo.x.into(), temporary.x)
         && near(geo.y.into(), temporary.y)
         && near(geo.width.into(), temporary.width)
         && near(geo.height.into(), temporary.height)
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TemporaryWindow {
+    window_number: isize,
+    width: f64,
+    height: f64,
+}
+
+/// Ignores position: assist resizes, moves, then resizes again, so the window
+/// is briefly at the temporary size but not yet at the temporary position.
+#[cfg(any(target_os = "macos", test))]
+fn is_temporary_size(
+    contents: &str,
+    window_number: isize,
+    geo: &SavedGeometry,
+    scale_factor: f64,
+) -> bool {
+    let Ok(temporary) = serde_json::from_str::<TemporaryWindow>(contents) else {
+        return false;
+    };
+    let near = |actual: u32, points: f64| {
+        (f64::from(actual) - points * scale_factor).abs() <= TEMPORARY_TOLERANCE_PX.into()
+    };
+    temporary.window_number == window_number
+        && near(geo.width, temporary.width)
+        && near(geo.height, temporary.height)
 }
 
 #[cfg(windows)]
@@ -299,6 +332,27 @@ fn at_temporary_place_else_clear(window: &tao::window::Window, geo: &SavedGeomet
     at_temporary_place
 }
 
+#[cfg(target_os = "macos")]
+fn at_temporary_size(window: &tao::window::Window, geo: &SavedGeometry) -> bool {
+    use objc2_app_kit::NSWindow;
+    use tao::platform::macos::WindowExtMacOS;
+
+    let Some(path) = dirs::home_dir().map(|h| h.join(".assist/assist-window-temporary.json"))
+    else {
+        return false;
+    };
+    let Ok(contents) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let ns_window = unsafe { &*window.ns_window().cast::<NSWindow>() };
+    is_temporary_size(
+        &contents,
+        ns_window.windowNumber(),
+        geo,
+        window.scale_factor(),
+    )
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 fn save_geometry(window: &tao::window::Window) {
     let Some(geo) = outer_geometry(window) else {
@@ -306,6 +360,10 @@ fn save_geometry(window: &tao::window::Window) {
     };
     #[cfg(windows)]
     if window.is_minimized() || at_temporary_place_else_clear(window, &geo) {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if at_temporary_size(window, &geo) {
         return;
     }
     if is_maximized_now(window) {
@@ -1143,7 +1201,9 @@ pub fn summon_or_open(
 
 #[cfg(test)]
 mod tests {
-    use super::{external_predicate, is_temporary_place, SavedGeometry, TemporaryPlace};
+    use super::{
+        external_predicate, is_temporary_place, is_temporary_size, SavedGeometry, TemporaryPlace,
+    };
 
     const APP: &str = "http://localhost:3000/sessions";
 
@@ -1265,5 +1325,84 @@ mod tests {
             height: 1040,
         };
         assert!(!is_temporary_place(&geo, &missing));
+    }
+
+    const TEMPORARY_FILE: &str = r#"{"windowNumber":33669,"x":0,"y":33,"width":756,"height":859}"#;
+    const WINDOW_NUMBER: isize = 33669;
+
+    fn sized(width: u32, height: u32) -> SavedGeometry {
+        SavedGeometry {
+            x: 0,
+            y: 33,
+            width,
+            height,
+        }
+    }
+
+    fn is_file_size(width: u32, height: u32, scale_factor: f64) -> bool {
+        let geo = sized(width, height);
+        is_temporary_size(TEMPORARY_FILE, WINDOW_NUMBER, &geo, scale_factor)
+    }
+
+    #[test]
+    fn exact_size_is_temporary() {
+        assert!(is_file_size(756, 859, 1.0));
+    }
+
+    #[test]
+    fn temporary_size_matches_at_another_position() {
+        let geo = SavedGeometry {
+            x: -1200,
+            y: 500,
+            ..sized(756, 859)
+        };
+        assert!(is_temporary_size(TEMPORARY_FILE, WINDOW_NUMBER, &geo, 1.0));
+    }
+
+    #[test]
+    fn size_8px_off_is_temporary() {
+        assert!(is_file_size(764, 867, 1.0));
+        assert!(is_file_size(748, 851, 1.0));
+    }
+
+    #[test]
+    fn size_9px_off_in_width_is_not_temporary() {
+        assert!(!is_file_size(765, 859, 1.0));
+        assert!(!is_file_size(747, 859, 1.0));
+    }
+
+    #[test]
+    fn size_9px_off_in_height_is_not_temporary() {
+        assert!(!is_file_size(756, 868, 1.0));
+        assert!(!is_file_size(756, 850, 1.0));
+    }
+
+    #[test]
+    fn scale_factor_applies_to_the_size_but_not_the_tolerance() {
+        assert!(is_file_size(1512, 1718, 2.0));
+        assert!(is_file_size(1520, 1710, 2.0));
+        assert!(!is_file_size(1521, 1718, 2.0));
+        assert!(!is_file_size(1512, 1709, 2.0));
+        assert!(!is_file_size(756, 859, 2.0));
+    }
+
+    #[test]
+    fn another_window_number_is_not_temporary() {
+        let geo = sized(756, 859);
+        assert!(!is_temporary_size(TEMPORARY_FILE, 33670, &geo, 1.0));
+    }
+
+    #[test]
+    fn unusable_contents_are_not_temporary() {
+        let geo = sized(756, 859);
+        for contents in [
+            "{}",
+            "",
+            "not json",
+            r#"{"windowNumber":33669,"width":756"#,
+            r#"{"windowNumber":33669,"width":"756","height":859}"#,
+        ] {
+            assert!(!is_temporary_size(contents, WINDOW_NUMBER, &geo, 1.0));
+        }
     }
 }
