@@ -9,7 +9,9 @@ Fast CLI tool to manage and switch between clients. Written in Rust for blazing 
 ./build.ps1     # Windows (PowerShell)
 ```
 
-The Docker build writes to `bin/.staging`. Only after it succeeds are running `project-switch`/`project-switch-hotkey` processes stopped, the staged binaries moved into `bin/<target>`, and the hotkey restarted (re-signed ad-hoc first on macOS). A failed build leaves running processes and existing binaries untouched.
+The Docker build writes to `bin/.staging`. Only after it succeeds are running `project-switch`/`project-switch-hotkey` processes stopped, the staged binaries moved into `bin/<target>`, and the hotkey restarted. A failed build leaves running processes and existing binaries untouched.
+
+On macOS, `build.sh` signs the staged binaries with the certificate set in `SIGN_IDENTITY`, with a fixed identifier and team, so the hotkey keeps its Accessibility permission across rebuilds and certificate renewals. If signing fails, the build fails. After renewing the certificate, update `SIGN_IDENTITY` to its new SHA-1.
 
 Outputs:
 - `bin/windows/project-switch.exe`, `project-switch-hotkey.exe`, `WebView2Loader.dll`
