@@ -77,7 +77,7 @@ How it behaves:
 - "Sharing" means Synergy is switched on (a `synergy-core.exe` process exists), not that another computer is connected.
 - The status is checked once, each time the launcher opens. The GUI checks in the background and shows `checking` until it's known; Enter does nothing until then.
 - Enter always does what the row says, even if Synergy's state has changed since the launcher opened.
-- In the GUI the request runs after the launcher closes. If Synergy can't be reached, or hasn't paused or resumed within 15 seconds, the launcher reopens with the reason in its error banner.
+- In the GUI the request runs after the launcher closes. If Synergy's per-user service (`synergy-service.exe`) isn't running, it is started first, which can restart sharing for a few seconds before a pause takes effect. If Synergy doesn't start, or hasn't paused or resumed within 15 seconds, the launcher reopens with the reason in its error banner.
 - Requests go to Synergy's own undocumented local API (`127.0.0.1:24803`, found in Synergy 3.9.1), so a Synergy update could break this item.
 - A config command with the key `synergy` replaces the built-in item. The `Synergy` app shortcut is still listed separately as `[app] Synergy`.
 
