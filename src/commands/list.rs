@@ -4,6 +4,7 @@ use crate::launcher::{
     encode_url_args, eval_calc_input, filter_items, get_path_entries, is_file_path, merge_args,
     order_recent_keys, resolve_item, strip_ansi_codes, CalcResult, ListItem, ListItemKind,
 };
+use crate::synergy;
 use crate::utils::browser;
 use crate::utils::shortcuts;
 use crate::utils::url::is_url;
@@ -33,7 +34,10 @@ const GROCERY_KEY: &str = "grocery";
 
 fn format_suggestion(item: &ListItem) -> String {
     match &item.kind {
-        ListItemKind::Command | ListItemKind::Switch | ListItemKind::Grocery => {
+        ListItemKind::Command
+        | ListItemKind::Switch
+        | ListItemKind::Grocery
+        | ListItemKind::Synergy(_) => {
             let truncated = if item.display_detail.len() > 60 {
                 format!("{}...", &item.display_detail[..57])
             } else {
@@ -220,6 +224,7 @@ fn load_command_items(config_manager: &ConfigManager) -> (Vec<ProjectCommand>, V
 
     let all_items: Vec<ListItem> = std::iter::once(builtin_switch)
         .chain(builtin_grocery)
+        .chain(builtin_synergy(synergy::is_installed(), &all_commands))
         .chain(all_commands.iter().map(|cmd| {
             ListItem {
                 key: cmd.key.clone(),
@@ -236,6 +241,13 @@ fn load_command_items(config_manager: &ConfigManager) -> (Vec<ProjectCommand>, V
         .collect();
 
     (all_commands, all_items)
+}
+
+fn builtin_synergy(installed: bool, commands: &[ProjectCommand]) -> Option<ListItem> {
+    let overridden = commands
+        .iter()
+        .any(|cmd| cmd.key.eq_ignore_ascii_case(synergy::KEY));
+    (installed && !overridden).then(|| synergy::list_item(None))
 }
 
 fn bind_hotkeys_first_wins(commands_by_precedence: &[ProjectCommand]) -> HashMap<String, KeyCombo> {
@@ -320,7 +332,18 @@ pub fn load_items(config_manager: &ConfigManager) -> (Vec<ProjectCommand>, Vec<L
 /// Execute an action from the GUI launcher. Called when user presses Enter.
 /// Takes the raw input text from the GUI and dispatches the appropriate action.
 pub fn execute_action(input: &str, browser_pick: BrowserPick) -> Result<()> {
-    let mut config_manager = ConfigManager::new()?;
+    let config_manager = ConfigManager::new()?;
+    let (commands, items) = load_items(&config_manager);
+    execute_loaded(config_manager, &commands, &items, input, browser_pick)
+}
+
+fn execute_loaded(
+    mut config_manager: ConfigManager,
+    commands: &[ProjectCommand],
+    items: &[ListItem],
+    input: &str,
+    browser_pick: BrowserPick,
+) -> Result<()> {
     let resolved = config_manager.resolve_current();
     let scope_browser: Option<String> = resolved.as_ref().and_then(|(_, client, project)| {
         project
@@ -341,11 +364,9 @@ pub fn execute_action(input: &str, browser_pick: BrowserPick) -> Result<()> {
         }
     }
 
-    let (sorted_commands, all_items) = load_items(&config_manager);
-
     let keyword = input.split_whitespace().next().unwrap_or(input);
 
-    match resolve_item(&all_items, input) {
+    match resolve_item(items, input) {
         Some((item, args)) => {
             crate::history::record(&item.key).ok();
             match &item.kind {
@@ -363,8 +384,13 @@ pub fn execute_action(input: &str, browser_pick: BrowserPick) -> Result<()> {
                         args.as_deref(),
                     )?;
                 }
+                ListItemKind::Synergy(shown) => {
+                    if let Some(shown) = shown {
+                        synergy::apply(shown.action())?;
+                    }
+                }
                 ListItemKind::Command => {
-                    let selected_command = sorted_commands
+                    let selected_command = commands
                         .iter()
                         .find(|cmd| cmd.key.to_lowercase() == item.key.to_lowercase())
                         .ok_or_else(|| anyhow::anyhow!("Command '{}' not found", item.key))?;
@@ -499,6 +525,7 @@ pub fn execute_gui(monitor: Option<u32>) -> Result<()> {
     let mut state = crate::ui::WindowState::new(command_items, recent_keys);
     state.restore_calendar(crate::calendar::cache::load());
     state.show();
+    state.check_synergy(synergy::status);
 
     eframe::run_native(
         "project-switch",
@@ -524,7 +551,12 @@ pub fn execute(_debug: bool) -> Result<()> {
     let display_name_owned = selection_display_name(&config_manager);
     let display_name = display_name_owned.as_str();
 
-    let (_, all_items) = load_items(&config_manager);
+    let (commands, mut all_items) = load_items(&config_manager);
+    if synergy::is_listed(&all_items) {
+        if let Ok(status) = synergy::status() {
+            synergy::set_status(&mut all_items, status);
+        }
+    }
 
     if all_items.is_empty() {
         println!(
@@ -585,7 +617,13 @@ pub fn execute(_debug: bool) -> Result<()> {
         }
     };
 
-    execute_action(&cleaned_input, BrowserPick::Prompt)
+    execute_loaded(
+        config_manager,
+        &commands,
+        &all_items,
+        &cleaned_input,
+        BrowserPick::Prompt,
+    )
 }
 
 #[cfg(test)]
@@ -678,6 +716,25 @@ global:
         assert!(has_grocery(
             "shortcuts:\n  enabled: false\npaprika:\n  image: my/paprika\n"
         ));
+    }
+
+    #[test]
+    fn synergy_item_needs_synergy_and_yields_to_a_config_command() {
+        let (commands, _) = load_items(&make_manager(
+            "shortcuts:\n  enabled: false\nglobal:\n- key: synergy\n  command: synergy.exe\n",
+        ));
+        assert_eq!(builtin_synergy(true, &[]), Some(synergy::list_item(None)));
+        assert_eq!(builtin_synergy(false, &[]), None);
+        assert_eq!(builtin_synergy(true, &commands), None);
+    }
+
+    #[test]
+    fn terminal_suggestion_shows_synergy_status() {
+        let item = synergy::list_item(Some(synergy::Status::Sharing));
+        assert_eq!(
+            strip_ansi_codes(&format_suggestion(&item)),
+            "synergy → sharing, Enter to pause"
+        );
     }
 
     #[test]

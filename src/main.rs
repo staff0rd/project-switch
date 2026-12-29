@@ -8,6 +8,7 @@ mod icon;
 mod launcher;
 mod paprika;
 mod quantity;
+mod synergy;
 mod ui;
 mod utils;
 

@@ -14,6 +14,7 @@ use crate::launcher::{
     eval_calc_input, filter_items, is_file_path, order_recent_keys, CalcResult, ListItem,
 };
 use crate::paprika::{AisleGroup, GroceryCommand};
+use crate::synergy::Status;
 use crate::ui::calendar::Freshness;
 use chrono::NaiveDate;
 use std::collections::BTreeMap;
@@ -92,6 +93,8 @@ pub struct WindowState {
     calendar_rx: Receiver<Result<CalendarContent, String>>,
     day_tx: Sender<(NaiveDate, Result<CalendarContent, String>)>,
     day_rx: Receiver<(NaiveDate, Result<CalendarContent, String>)>,
+    synergy_tx: Sender<Result<Status, String>>,
+    synergy_rx: Receiver<Result<Status, String>>,
     pending_actions: usize,
 }
 
@@ -117,6 +120,7 @@ impl WindowState {
         let (grocery_tx, grocery_rx) = channel();
         let (calendar_tx, calendar_rx) = channel();
         let (day_tx, day_rx) = channel();
+        let (synergy_tx, synergy_rx) = channel();
         let mut s = Self {
             input: String::new(),
             selected: 0,
@@ -144,6 +148,8 @@ impl WindowState {
             calendar_rx,
             day_tx,
             day_rx,
+            synergy_tx,
+            synergy_rx,
             pending_actions: 0,
         };
         s.update_filtered_count();
@@ -283,6 +289,22 @@ impl WindowState {
         while let Ok((date, result)) = self.day_rx.try_recv() {
             self.pending_actions = self.pending_actions.saturating_sub(1);
             self.receive_day(date, result);
+        }
+        while let Ok(result) = self.synergy_rx.try_recv() {
+            self.pending_actions = self.pending_actions.saturating_sub(1);
+            match result {
+                Ok(status) => crate::synergy::set_status(&mut self.items, status),
+                Err(message) => self.set_error(message),
+            }
+        }
+    }
+
+    pub fn check_synergy<F>(&mut self, check: F)
+    where
+        F: FnOnce() -> anyhow::Result<Status> + Send + 'static,
+    {
+        if crate::synergy::is_listed(&self.items) {
+            self.spawn_result(self.synergy_tx.clone(), check);
         }
     }
 
@@ -663,7 +685,8 @@ impl WindowState {
             FilteredEntry::Item(item) => {
                 let keyword = self.input.split_whitespace().next().unwrap_or("");
                 if keyword.eq_ignore_ascii_case(&item.key) {
-                    Some(self.input.clone())
+                    let args = &self.input.trim_start()[keyword.len()..];
+                    Some(format!("{}{}", item.key, args))
                 } else {
                     Some(item.key.clone())
                 }
@@ -1997,6 +2020,53 @@ mod tests {
         settle(&mut state);
         state.show();
         assert!(!state.calendar_open);
+    }
+
+    fn state_on_synergy_item() -> WindowState {
+        let mut items = sample_items();
+        items.push(crate::synergy::list_item(None));
+        let mut state = WindowState::new(items, vec![]);
+        state.show();
+        state.set_input("syn".to_string());
+        state
+    }
+
+    #[test]
+    fn synergy_row_is_present_before_its_check_finishes() {
+        let mut state = state_on_synergy_item();
+        let (release, blocked) = channel::<()>();
+        state.check_synergy(move || {
+            blocked.recv()?;
+            Ok(Status::Sharing)
+        });
+        state.poll_actions();
+        assert_eq!(state.selected_item(), Some(crate::synergy::list_item(None)));
+
+        release.send(()).unwrap();
+        settle(&mut state);
+        assert_eq!(
+            state.selected_item(),
+            Some(crate::synergy::list_item(Some(Status::Sharing)))
+        );
+        assert_eq!(state.input, "syn");
+    }
+
+    #[test]
+    fn synergy_is_not_checked_when_it_is_not_listed() {
+        let mut state = WindowState::new(sample_items(), vec![]);
+        state.check_synergy(|| Ok(Status::Sharing));
+        assert!(!state.has_pending_actions());
+    }
+
+    #[test]
+    fn selected_action_input_uses_the_highlighted_key_when_case_differs() {
+        let mut items = vec![crate::synergy::list_item(None)];
+        items.push(make_item("Synergy"));
+        let mut state = WindowState::new(items, vec![]);
+        state.show();
+        state.set_input("synergy".to_string());
+        state.navigate_down();
+        assert_eq!(state.selected_action_input().as_deref(), Some("Synergy"));
     }
 
     // --- Error surfacing (backlog a935) ---

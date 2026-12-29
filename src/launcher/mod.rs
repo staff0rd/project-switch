@@ -23,6 +23,8 @@ pub enum ListItemKind {
     /// prompt; handled by the launcher itself rather than spawned.
     Switch,
     Grocery,
+    /// Carries the status the row shows; `None` until the check finishes.
+    Synergy(Option<crate::synergy::Status>),
     Shortcut {
         path: String,
     },
@@ -367,6 +369,15 @@ pub fn filter_items<'a>(items: &'a [ListItem], query: &str) -> Vec<&'a ListItem>
     }
 }
 
+/// Same-case keys win, so the `Synergy` app and the `synergy` item stay distinct.
+fn find_by_key<'a>(items: &'a [ListItem], key: &str) -> Option<&'a ListItem> {
+    items.iter().find(|item| item.key == key).or_else(|| {
+        items
+            .iter()
+            .find(|item| item.key.to_lowercase() == key.to_lowercase())
+    })
+}
+
 /// Find the best matching item for a given input.
 /// Returns the matched item and any remaining arguments.
 pub fn resolve_item<'a>(
@@ -374,10 +385,7 @@ pub fn resolve_item<'a>(
     input: &str,
 ) -> Option<(&'a ListItem, Option<String>)> {
     // Try exact match on full input (handles multi-word keys like shortcuts)
-    if let Some(item) = items
-        .iter()
-        .find(|item| item.key.to_lowercase() == input.to_lowercase())
-    {
+    if let Some(item) = find_by_key(items, input) {
         return Some((item, None));
     }
 
@@ -398,10 +406,7 @@ pub fn resolve_item<'a>(
     };
 
     // Try exact match on keyword
-    if let Some(item) = items
-        .iter()
-        .find(|item| item.key.to_lowercase() == keyword.to_lowercase())
-    {
+    if let Some(item) = find_by_key(items, &keyword) {
         return Some((item, args));
     }
 
@@ -859,6 +864,17 @@ mod tests {
         let items = sample_items();
         let (item, _) = resolve_item(&items, "GITHUB").unwrap();
         assert_eq!(item.key, "github");
+    }
+
+    #[test]
+    fn resolve_item_prefers_same_case_key() {
+        let mut app = cmd_item("Synergy", false);
+        app.display_detail = "app".to_string();
+        let items = vec![crate::synergy::list_item(None), app.clone()];
+        assert_eq!(resolve_item(&items, "Synergy").unwrap().0, &app);
+        assert_eq!(resolve_item(&items, "Synergy --arg").unwrap().0, &app);
+        assert_eq!(resolve_item(&items, "synergy").unwrap().0, &items[0]);
+        assert_eq!(resolve_item(&items, "SYNERGY").unwrap().0, &items[0]);
     }
 
     #[test]

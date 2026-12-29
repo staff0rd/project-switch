@@ -65,6 +65,22 @@ The launcher list (terminal `list`, `list --gui` and the hotkey launcher) always
 
 Delete any legacy config command that re-invokes the binary (e.g. `key: switch` with `command: project-switch.exe switch`). It is no longer intercepted: it spawns a nested process that does nothing useful from the GUI, and it duplicates the built-in row.
 
+### Built-in synergy item
+
+On Windows with [Synergy 3](https://symless.com/synergy) installed, the launcher list (terminal `list`, `list --gui` and the hotkey launcher) contains a `synergy` item, with no config needed. It shows whether Synergy is sharing the mouse and keyboard, and Enter pauses or resumes it:
+
+- `synergy  -  sharing, Enter to pause`
+- `synergy  -  paused, Enter to resume`
+
+How it behaves:
+
+- "Sharing" means Synergy is switched on (a `synergy-core.exe` process exists), not that another computer is connected.
+- The status is checked once, each time the launcher opens. The GUI checks in the background and shows `checking` until it's known; Enter does nothing until then.
+- Enter always does what the row says, even if Synergy's state has changed since the launcher opened.
+- In the GUI the request runs after the launcher closes. If Synergy can't be reached, or hasn't paused or resumed within 15 seconds, the launcher reopens with the reason in its error banner.
+- Requests go to Synergy's own undocumented local API (`127.0.0.1:24803`, found in Synergy 3.9.1), so a Synergy update could break this item.
+- A config command with the key `synergy` replaces the built-in item. The `Synergy` app shortcut is still listed separately as `[app] Synergy`.
+
 ## Configuration
 
 Uses `~/.project-switch.yml` for configuration. See `example-config.yml` for reference.

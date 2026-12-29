@@ -176,6 +176,7 @@ impl DaemonApp {
     fn reload_items(&mut self) {
         let (items, name) = load_items();
         self.state.set_items(items);
+        self.state.check_synergy(crate::synergy::status);
         self.state.set_recent_keys(crate::history::load());
         self.client_name = name;
     }

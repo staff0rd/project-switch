@@ -7,6 +7,7 @@ use crate::launcher::grocery_picker::GroceryRow;
 use crate::launcher::key_combo::KeyCombo;
 use crate::launcher::picker::{PickerEntry, PickerOutcome};
 use crate::launcher::{get_path_entries, CalcResult, ListItem, ListItemKind, CALENDAR_HOTKEY};
+use crate::synergy::{Action, Status};
 use crate::ui::calendar::SIDEBAR_WIDTH;
 use crate::ui::state::{FilteredEntry, InputMode, Visibility, WindowState};
 use crate::ui::WINDOW_SIZE;
@@ -92,8 +93,24 @@ fn activate_item(state: &mut WindowState, prev_input: &mut String, item: ListIte
             Err(e) => state.set_error(format!("{e:#}")),
         },
         ListItemKind::Grocery => activate_grocery(state, prev_input, &item.key, &action),
+        ListItemKind::Synergy(shown) => activate_synergy(state, shown, |action| {
+            crate::history::record(crate::synergy::KEY).ok();
+            crate::synergy::apply(action)
+        }),
         ListItemKind::Shortcut { .. } => execute_and_hide(state, &action),
     }
+}
+
+fn activate_synergy(
+    state: &mut WindowState,
+    shown: Option<Status>,
+    apply: impl FnOnce(Action) -> anyhow::Result<()> + Send + 'static,
+) {
+    let Some(shown) = shown else {
+        return;
+    };
+    state.hide();
+    state.spawn_action(move || apply(shown.action()));
 }
 
 fn toggle_calendar(state: &mut WindowState) {
@@ -692,7 +709,8 @@ pub fn render_launcher(
                             FilteredEntry::Item(item) => match &item.kind {
                                 ListItemKind::Command
                                 | ListItemKind::Switch
-                                | ListItemKind::Grocery => {
+                                | ListItemKind::Grocery
+                                | ListItemKind::Synergy(_) => {
                                     let text = item.row_text();
                                     if is_selected {
                                         egui::RichText::new(text).strong()
@@ -819,5 +837,39 @@ impl eframe::App for LauncherApp {
             &self.project_name,
             &mut self.prev_input,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    fn visible_state(shown: Option<Status>) -> WindowState {
+        let mut state = WindowState::new(vec![crate::synergy::list_item(shown)], vec![]);
+        state.show();
+        state
+    }
+
+    #[test]
+    fn enter_on_synergy_does_nothing_until_its_status_is_known() {
+        let mut state = visible_state(None);
+        activate_synergy(&mut state, None, |_| panic!("nothing should be sent"));
+        assert_eq!(state.visibility, Visibility::Visible);
+        assert!(!state.has_pending_actions());
+    }
+
+    #[test]
+    fn enter_on_synergy_runs_the_action_the_row_showed() {
+        for (shown, expected) in [
+            (Status::Sharing, Action::Pause),
+            (Status::Paused, Action::Resume),
+        ] {
+            let mut state = visible_state(Some(shown));
+            let (tx, rx) = channel();
+            activate_synergy(&mut state, Some(shown), move |action| Ok(tx.send(action)?));
+            assert_eq!(rx.recv().unwrap(), expected);
+            assert_eq!(state.visibility, Visibility::Hidden);
+        }
     }
 }
