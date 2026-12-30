@@ -957,7 +957,7 @@ impl ConfigManager {
     }
 
     pub fn get_default_browser(&self) -> &str {
-        self.config.default_browser.as_deref().unwrap_or("firefox")
+        self.config.default_browser.as_deref().unwrap_or("default")
     }
 
     pub fn get_monitor(&self) -> Option<u32> {
@@ -1193,6 +1193,18 @@ clients:
             label: label.to_string(),
             value: value.to_string(),
         }
+    }
+
+    #[test]
+    fn unset_default_browser_falls_back_to_system_default() {
+        let cm = make_manager("global:\n- key: a\n  url: https://x\n");
+        assert_eq!(cm.get_default_browser(), "default");
+    }
+
+    #[test]
+    fn configured_default_browser_is_used() {
+        let cm = make_manager("defaultBrowser: chrome\n");
+        assert_eq!(cm.get_default_browser(), "chrome");
     }
 
     const BROWSER_LIST: &str = "\

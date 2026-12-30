@@ -157,6 +157,10 @@ See `example-include-config.yml` for a full shared config example.
 
 ## Browser choice
 
+A URL opens in the first `browser` set on the command, project or client, then in `defaultBrowser`. If none is set, it opens in the system default browser.
+
+The value `default` also means the system default browser, and can be used for `defaultBrowser` or any `browser`. A command's `args` are ignored when its URL opens in the system default browser, because they can't be passed on to it.
+
 A command's `browser` can be a list of `{label, value}` entries instead of a single string, to open the same URL under different identities (e.g. one Firefox profile each):
 
 ```yaml

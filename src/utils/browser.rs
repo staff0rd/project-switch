@@ -100,6 +100,13 @@ fn parse_browser_with_args(browser: &str) -> (&str, Vec<&str>) {
     }
 }
 
+/// Extra args are ignored: the system opener has no way to pass them to the browser.
+fn is_system_default(browser: &str) -> bool {
+    parse_browser_with_args(browser)
+        .0
+        .eq_ignore_ascii_case("default")
+}
+
 /// The `prefix`-joined extra args as they appear in a debug command line, or an
 /// empty string when there are none (so it can be spliced in unconditionally).
 fn debug_extra_args(prefix: &str, extra_args: &[&str]) -> String {
@@ -114,7 +121,7 @@ pub fn open_url_in_browser(url: &str, browser: &str, debug: bool) -> Result<()> 
     let cmd_result = if cfg!(target_os = "windows") {
         // Encode spaces so PowerShell doesn't split the URL when passing to Start-Process
         let url = &url.replace(' ', "%20");
-        if browser.to_lowercase() == "default" {
+        if is_system_default(browser) {
             let ps_cmd = format!("Set-Location C:\\; Start-Process '{}'", url);
             if debug {
                 println!(
@@ -155,7 +162,7 @@ pub fn open_url_in_browser(url: &str, browser: &str, debug: bool) -> Result<()> 
                 .status()
         }
     } else if cfg!(target_os = "macos") {
-        if browser.to_lowercase() == "default" {
+        if is_system_default(browser) {
             if debug {
                 println!("{}", format!("[debug] open {}", url).dimmed());
             }
@@ -191,7 +198,7 @@ pub fn open_url_in_browser(url: &str, browser: &str, debug: bool) -> Result<()> 
         }
     } else {
         // Linux/Unix
-        if browser.to_lowercase() == "default" {
+        if is_system_default(browser) {
             if debug {
                 println!("{}", format!("[debug] xdg-open {}", url).dimmed());
             }
@@ -226,4 +233,28 @@ pub fn open_url_in_browser(url: &str, browser: &str, debug: bool) -> Result<()> 
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_is_system_default_in_any_case() {
+        assert!(is_system_default("default"));
+        assert!(is_system_default("Default"));
+    }
+
+    #[test]
+    fn default_with_args_is_system_default() {
+        assert!(is_system_default("default --new-window"));
+        assert!(is_system_default("default -P work"));
+    }
+
+    #[test]
+    fn named_browser_is_not_system_default() {
+        assert!(!is_system_default("firefox"));
+        assert!(!is_system_default("firefox -P default"));
+        assert!(!is_system_default("default-browser"));
+    }
 }
