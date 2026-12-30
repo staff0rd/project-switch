@@ -1,6 +1,7 @@
 use anyhow::Result;
 use colored::*;
-use std::process::Command;
+use std::io;
+use std::process::{Command, ExitStatus, Stdio};
 
 pub fn open_command_with_args(
     command: &str,
@@ -117,6 +118,23 @@ fn debug_extra_args(prefix: &str, extra_args: &[&str]) -> String {
     }
 }
 
+/// Runs a system URL opener, capturing its stderr because the webview process has no console to show it.
+fn run_opener(command: &mut Command) -> io::Result<(ExitStatus, String)> {
+    let output = command.stderr(Stdio::piped()).spawn()?.wait_with_output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    Ok((output.status, stderr))
+}
+
+/// The opener's own message on one line, or its exit status when it said nothing.
+fn failure_reason(status: ExitStatus, stderr: &str) -> String {
+    let message = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    if message.is_empty() {
+        status.to_string()
+    } else {
+        message
+    }
+}
+
 pub fn open_url_in_browser(url: &str, browser: &str, debug: bool) -> Result<()> {
     let cmd_result = if cfg!(target_os = "windows") {
         // Encode spaces so PowerShell doesn't split the URL when passing to Start-Process
@@ -129,9 +147,7 @@ pub fn open_url_in_browser(url: &str, browser: &str, debug: bool) -> Result<()> 
                     format!("[debug] powershell -NoProfile -Command {}", ps_cmd).dimmed()
                 );
             }
-            Command::new("powershell")
-                .args(["-NoProfile", "-Command", &ps_cmd])
-                .status()
+            run_opener(Command::new("powershell").args(["-NoProfile", "-Command", &ps_cmd]))
         } else {
             let (browser_cmd, extra_args) = parse_browser_with_args(browser);
             let ps_command = if extra_args.is_empty() {
@@ -157,16 +173,14 @@ pub fn open_url_in_browser(url: &str, browser: &str, debug: bool) -> Result<()> 
                     format!("[debug] powershell -NoProfile -Command {}", ps_command).dimmed()
                 );
             }
-            Command::new("powershell")
-                .args(["-NoProfile", "-Command", &ps_command])
-                .status()
+            run_opener(Command::new("powershell").args(["-NoProfile", "-Command", &ps_command]))
         }
     } else if cfg!(target_os = "macos") {
         if is_system_default(browser) {
             if debug {
                 println!("{}", format!("[debug] open {}", url).dimmed());
             }
-            Command::new("open").arg(url).status()
+            run_opener(Command::new("open").arg(url))
         } else {
             let (browser_cmd, extra_args) = parse_browser_with_args(browser);
             if debug {
@@ -194,15 +208,18 @@ pub fn open_url_in_browser(url: &str, browser: &str, debug: bool) -> Result<()> 
                     cmd.arg(arg);
                 }
             }
-            cmd.arg(url).status()
+            run_opener(cmd.arg(url))
         }
     } else {
-        // Linux/Unix
+        // Linux/Unix: stderr isn't captured, as the browser can inherit the pipe and block us until it exits
         if is_system_default(browser) {
             if debug {
                 println!("{}", format!("[debug] xdg-open {}", url).dimmed());
             }
-            Command::new("xdg-open").arg(url).status()
+            Command::new("xdg-open")
+                .arg(url)
+                .status()
+                .map(|status| (status, String::new()))
         } else {
             let (browser_cmd, extra_args) = parse_browser_with_args(browser);
             if debug {
@@ -216,16 +233,16 @@ pub fn open_url_in_browser(url: &str, browser: &str, debug: bool) -> Result<()> 
             for arg in extra_args {
                 cmd.arg(arg);
             }
-            cmd.arg(url).status()
+            cmd.arg(url).status().map(|status| (status, String::new()))
         }
     };
 
     match cmd_result {
-        Ok(status) if status.success() => {
+        Ok((status, _)) if status.success() => {
             println!("{}", format!("Opening {} in {}...", url, browser).green());
         }
-        Ok(_) => {
-            anyhow::bail!("Failed to open URL");
+        Ok((status, stderr)) => {
+            anyhow::bail!("Failed to open URL: {}", failure_reason(status, &stderr));
         }
         Err(e) => {
             anyhow::bail!("Error opening URL: {}", e);
@@ -238,6 +255,29 @@ pub fn open_url_in_browser(url: &str, browser: &str, debug: bool) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failure_reason_is_the_openers_message_on_one_line() {
+        assert_eq!(
+            failure_reason(ExitStatus::default(), "Unable to find\r\n  'nope'\n"),
+            "Unable to find 'nope'"
+        );
+    }
+
+    #[test]
+    fn silent_failure_reports_the_exit_status() {
+        let status = ExitStatus::default();
+        assert_eq!(failure_reason(status, " \n"), status.to_string());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opener_stderr_is_captured() {
+        let (status, stderr) =
+            run_opener(Command::new("sh").args(["-c", "echo why >&2; exit 3"])).unwrap();
+        assert_eq!(status.code(), Some(3));
+        assert_eq!(failure_reason(status, &stderr), "why");
+    }
 
     #[test]
     fn default_is_system_default_in_any_case() {
