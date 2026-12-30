@@ -11,6 +11,8 @@
 //! drives the move/resize through tao's `drag_window` / `drag_resize_window`.
 
 #[cfg(any(windows, target_os = "macos"))]
+use super::external_link::open_external_link;
+#[cfg(any(windows, target_os = "macos"))]
 use anyhow::Context;
 use anyhow::Result;
 #[cfg(any(windows, target_os = "macos"))]
@@ -98,7 +100,7 @@ const RELOAD_SCRIPT: &str = r#"
 })();
 "#;
 
-/// Injected when handing a link to the default browser fails. Shows a small,
+/// Injected when handing a link to a browser fails. Shows a small,
 /// self-dismissing toast in the bottom-right of the current page (it removes any
 /// prior toast first, so repeated failures don't stack) and leaves the page
 /// untouched otherwise. Wrapped in a try so a hostile page that has redefined
@@ -632,7 +634,7 @@ pub fn execute(
             }
         })
         // Cross-origin link clicks: cancel the in-webview navigation (return
-        // false) and hand the URL to the default browser instead.
+        // false) and hand the URL to a browser instead.
         .with_navigation_handler(move |url| {
             if nav_is_external(&url) {
                 let _ = nav_proxy.send_event(UserEvent::OpenExternal(url));
@@ -642,7 +644,7 @@ pub fn execute(
             }
         })
         // target=_blank / window.open: suppress the popup (return false) for
-        // cross-origin URLs and open them in the default browser instead.
+        // cross-origin URLs and open them in a browser instead.
         .with_new_window_req_handler(move |url| {
             if popup_is_external(&url) {
                 let _ = popup_proxy.send_event(UserEvent::OpenExternal(url));
@@ -678,7 +680,7 @@ pub fn execute(
             Event::UserEvent(UserEvent::OpenExternal(url)) => {
                 let err_proxy = toast_proxy.clone();
                 std::thread::spawn(move || {
-                    if crate::utils::browser::open_url_in_browser(&url, "default", false).is_err() {
+                    if open_external_link(&url).is_err() {
                         let _ = err_proxy.send_event(UserEvent::ShowToast);
                     }
                 });
@@ -936,27 +938,27 @@ pub fn execute(
         .with_initialization_script(&format!("{LINK_SCRIPT}\n{RELOAD_SCRIPT}"))
         // Links the page surfaces via target=_blank / window.open (e.g. URLs in
         // the assist terminal) bypass WKWebView's handlers; LINK_SCRIPT forwards
-        // them here so they open in the default browser.
+        // them here so they open in a browser.
         .with_ipc_handler(|req| {
             if let Some(url) = req.body().as_str().strip_prefix("open:") {
-                let _ = crate::utils::browser::open_url_in_browser(url, "default", false);
+                let _ = open_external_link(url);
             }
         })
         // Cross-origin link clicks: cancel the in-webview navigation (return
-        // false) and hand the URL to the default browser instead.
+        // false) and hand the URL to a browser instead.
         .with_navigation_handler(move |url| {
             if nav_is_external(&url) {
-                let _ = crate::utils::browser::open_url_in_browser(&url, "default", false);
+                let _ = open_external_link(&url);
                 false
             } else {
                 true
             }
         })
         // target=_blank / window.open: suppress the popup (return false) for
-        // cross-origin URLs and open them in the default browser instead.
+        // cross-origin URLs and open them in a browser instead.
         .with_new_window_req_handler(move |url| {
             if popup_is_external(&url) {
-                let _ = crate::utils::browser::open_url_in_browser(&url, "default", false);
+                let _ = open_external_link(&url);
                 false
             } else {
                 true

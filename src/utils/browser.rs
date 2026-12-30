@@ -101,7 +101,7 @@ fn parse_browser_with_args(browser: &str) -> (&str, Vec<&str>) {
 }
 
 /// Extra args are ignored: the system opener has no way to pass them to the browser.
-fn is_system_default(browser: &str) -> bool {
+pub fn is_system_default(browser: &str) -> bool {
     parse_browser_with_args(browser)
         .0
         .eq_ignore_ascii_case("default")

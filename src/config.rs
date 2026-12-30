@@ -216,6 +216,8 @@ pub struct Config {
     pub current_project: Option<String>,
     #[serde(rename = "defaultBrowser", skip_serializing_if = "Option::is_none")]
     pub default_browser: Option<String>,
+    #[serde(rename = "designBrowser", skip_serializing_if = "Option::is_none")]
+    pub design_browser: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub global: Option<Vec<ProjectCommand>>,
     #[serde(default)]
@@ -318,6 +320,7 @@ fn merge_configs(base: Config, overlay: Config) -> Config {
         current_client: overlay.current_client.or(base.current_client),
         current_project: overlay.current_project.or(base.current_project),
         default_browser: overlay.default_browser.or(base.default_browser),
+        design_browser: overlay.design_browser.or(base.design_browser),
         global: merge_command_lists(base.global, overlay.global),
         // shortcuts is machine-specific: local replaces entirely
         shortcuts: if overlay.shortcuts.is_some() {
@@ -731,6 +734,7 @@ impl ConfigManager {
                 current_client: self.config.current_client.clone(),
                 current_project: self.config.current_project.clone(),
                 default_browser: self.config.default_browser.clone(),
+                design_browser: self.config.design_browser.clone(),
                 global: self.config.global.clone(),
                 shortcuts: self.config.shortcuts.clone(),
                 webserver: self.config.webserver.clone(),
@@ -958,6 +962,12 @@ impl ConfigManager {
 
     pub fn get_default_browser(&self) -> &str {
         self.config.default_browser.as_deref().unwrap_or("default")
+    }
+
+    // Only consumed by the webview window; unused on other targets.
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+    pub fn get_design_browser(&self) -> &str {
+        self.config.design_browser.as_deref().unwrap_or("default")
     }
 
     pub fn get_monitor(&self) -> Option<u32> {
@@ -1207,6 +1217,45 @@ clients:
         assert_eq!(cm.get_default_browser(), "chrome");
     }
 
+    #[test]
+    fn unset_design_browser_ignores_default_browser() {
+        let cm = make_manager("defaultBrowser: chrome\n");
+        assert_eq!(cm.get_design_browser(), "default");
+    }
+
+    #[test]
+    fn configured_design_browser_is_used() {
+        let cm = make_manager("designBrowser: firefox -P work\n");
+        assert_eq!(cm.get_design_browser(), "firefox -P work");
+        assert_eq!(cm.get_default_browser(), "default");
+    }
+
+    #[test]
+    fn local_design_browser_wins_over_included() {
+        let base = write_temp_config("designBrowser: chrome\n");
+        let include = format!("include: {}\n", base.display());
+        assert_eq!(make_manager(&include).get_design_browser(), "chrome");
+
+        let cm = make_manager(&format!("{include}designBrowser: firefox -P work\n"));
+        assert_eq!(cm.get_design_browser(), "firefox -P work");
+    }
+
+    #[test]
+    fn design_browser_survives_save() {
+        for has_raw_yaml in [true, false] {
+            let mut cm = make_manager("designBrowser: firefox -P work\n");
+            if !has_raw_yaml {
+                cm.raw_yaml = None;
+            }
+            cm.save_config().unwrap();
+            let written = fs::read_to_string(&cm.config_path).unwrap();
+            assert_eq!(
+                make_manager(&written).get_design_browser(),
+                "firefox -P work"
+            );
+        }
+    }
+
     const BROWSER_LIST: &str = "\
 global:
 - key: member-dev
@@ -1294,6 +1343,10 @@ clients:
             (
                 "defaultBrowser:\n- label: a\n  value: firefox\n",
                 "defaultBrowser",
+            ),
+            (
+                "designBrowser:\n- label: a\n  value: firefox\n",
+                "designBrowser",
             ),
             (
                 "clients:\n- name: c\n  browser:\n  - label: a\n    value: firefox\n",
